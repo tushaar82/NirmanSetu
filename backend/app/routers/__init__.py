@@ -19,6 +19,8 @@ from .tax_exposure import router as tax_exposure_router
 from .dpdp import router as dpdp_router
 from .project_health import router as project_health_router
 from .rera_tools import router as rera_tools_router
+from .bocw import router as bocw_router
+from .clra import router as clra_router
 
 __all__ = [
     "auth_router",
@@ -41,4 +43,6 @@ __all__ = [
     "dpdp_router",
     "project_health_router",
     "rera_tools_router",
+    "bocw_router",
+    "clra_router",
 ]   

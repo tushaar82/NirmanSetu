@@ -18,6 +18,18 @@ from .financial import (
 )
 from .documents import Document, DocumentCreate, DocumentFolder, DocumentFolderCreate, DocumentWorkflow, DocumentWorkflowCreate
 from .common import Address, ApiResponse, PaginatedResponse
+from .bocw import (
+    BocwCessInput, BocwCessCalculation, ApprovingAuthority, CessCalculationBreakdown,
+    BocwWorkerEnrollment, BocwWelfareScheme, WorkerWelfareBenefit, NinetyDayCertificate,
+    CreateBocwEnrollmentDTO, ApplyForWelfareBenefitDTO, Generate90DayCertificateDTO,
+    WorkPeriod, BocwEligibility
+)
+from .clra import (
+    FormXVI_MusterRoll, FormXVII_WagesRegister, FormXVIII_CombinedRegister,
+    FormV_ContractorLicense, FormXV_ServiceCertificate, CLRAComplianceStatus,
+    CreateMusterRollDTO, CreateWagesRegisterDTO, CreateServiceCertificateDTO,
+    MusterRollWorkerEntry, AttendanceEntry, WageEntry, WageDeductions
+)
 
 __all__ = [
     # User
@@ -71,6 +83,34 @@ __all__ = [
     "DocumentFolderCreate",
     "DocumentWorkflow",
     "DocumentWorkflowCreate",
+    # BOCW
+    "BocwCessInput",
+    "BocwCessCalculation",
+    "ApprovingAuthority",
+    "CessCalculationBreakdown",
+    "BocwWorkerEnrollment",
+    "BocwWelfareScheme",
+    "WorkerWelfareBenefit",
+    "NinetyDayCertificate",
+    "CreateBocwEnrollmentDTO",
+    "ApplyForWelfareBenefitDTO",
+    "Generate90DayCertificateDTO",
+    "WorkPeriod",
+    "BocwEligibility",
+    # CLRA
+    "FormXVI_MusterRoll",
+    "FormXVII_WagesRegister",
+    "FormXVIII_CombinedRegister",
+    "FormV_ContractorLicense",
+    "FormXV_ServiceCertificate",
+    "CLRAComplianceStatus",
+    "CreateMusterRollDTO",
+    "CreateWagesRegisterDTO",
+    "CreateServiceCertificateDTO",
+    "MusterRollWorkerEntry",
+    "AttendanceEntry",
+    "WageEntry",
+    "WageDeductions",
     # Common
     "Address",
     "ApiResponse",

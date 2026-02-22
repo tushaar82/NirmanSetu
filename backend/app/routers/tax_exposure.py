@@ -309,3 +309,364 @@ async def acknowledge_tax_alert(
         message="Alert acknowledged",
         data={**doc, **updates}
     )
+
+
+@router.get("/projects/{project_id}/gst-summary")
+async def get_project_gst_summary(
+    project_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """Get GST summary for a specific project."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    filters = [("projectId", "==", project_id)]
+
+    # Get GST returns
+    returns = firebase.query_documents("gst_returns", filters)
+
+    # Calculate totals
+    total_output_tax = sum(r.get("outputTax", 0) for r in returns)
+    total_input_tax = sum(r.get("inputTax", 0) for r in returns)
+    total_itc_claimed = sum(r.get("itcClaimed", 0) for r in returns)
+
+    # Get pending liabilities
+    pending = [r for r in returns if r.get("status") == "pending"]
+    pending_liability = sum(r.get("taxLiability", 0) for r in pending)
+
+    return ApiResponse(
+        success=True,
+        message="Project GST summary retrieved",
+        data={
+            "projectId": project_id,
+            "projectName": project.get("name"),
+            "totalOutputTax": round(total_output_tax, 2),
+            "totalInputTax": round(total_input_tax, 2),
+            "totalITCClaimed": round(total_itc_claimed, 2),
+            "pendingLiability": round(pending_liability, 2),
+            "returnsCount": len(returns),
+            "pendingReturns": len(pending),
+            "gstin": project.get("gstin")
+        }
+    )
+
+
+@router.get("/projects/{project_id}/tds-summary")
+async def get_project_tds_summary(
+    project_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """Get TDS summary for a specific project."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    filters = [("projectId", "==", project_id)]
+
+    # Get TDS payments
+    tds_payments = firebase.query_documents("tds_payments", filters)
+
+    # Calculate totals by section
+    section_totals = {}
+    total_deducted = 0
+    total_deposited = 0
+
+    for payment in tds_payments:
+        section = payment.get("section", "194C")
+        amount = payment.get("tdsAmount", 0)
+        deposited = payment.get("depositedAmount", 0)
+
+        if section not in section_totals:
+            section_totals[section] = {"deducted": 0, "deposited": 0}
+
+        section_totals[section]["deducted"] += amount
+        section_totals[section]["deposited"] += deposited
+        total_deducted += amount
+        total_deposited += deposited
+
+    return ApiResponse(
+        success=True,
+        message="Project TDS summary retrieved",
+        data={
+            "projectId": project_id,
+            "projectName": project.get("name"),
+            "totalDeducted": round(total_deducted, 2),
+            "totalDeposited": round(total_deposited, 2),
+            "pendingDeposits": round(total_deducted - total_deposited, 2),
+            "sectionBreakdown": section_totals,
+            "paymentsCount": len(tds_payments)
+        }
+    )
+
+
+@router.get("/projects/{project_id}/itc-ledger")
+async def get_project_itc_ledger(
+    project_id: str,
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user)
+):
+    """Get ITC ledger for a specific project."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    filters = [("projectId", "==", project_id)]
+
+    itc_records = firebase.query_documents("itc_ledger", filters)
+
+    # Filter by date if provided
+    if start_date:
+        itc_records = [r for r in itc_records if r.get("date", "") >= start_date]
+    if end_date:
+        itc_records = [r for r in itc_records if r.get("date", "") <= end_date]
+
+    # Sort by date
+    itc_records.sort(key=lambda x: x.get("date", ""), reverse=True)
+
+    # Calculate balance
+    total_igst = sum(r.get("igst", 0) for r in itc_records if r.get("type") == "credit")
+    total_cgst = sum(r.get("cgst", 0) for r in itc_records if r.get("type") == "credit")
+    total_sgst = sum(r.get("sgst", 0) for r in itc_records if r.get("type") == "credit")
+
+    return ApiResponse(
+        success=True,
+        message="Project ITC ledger retrieved",
+        data={
+            "projectId": project_id,
+            "projectName": project.get("name"),
+            "openingBalance": {"igst": 0, "cgst": 0, "sgst": 0},
+            "credits": {
+                "igst": round(total_igst, 2),
+                "cgst": round(total_cgst, 2),
+                "sgst": round(total_sgst, 2)
+            },
+            "records": itc_records
+        }
+    )
+
+
+@router.post("/projects/{project_id}/gst-returns")
+async def create_project_gst_return(
+    project_id: str,
+    data: dict,
+    current_user: dict = Depends(get_current_user)
+):
+    """Create GST return for a specific project."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    return_data = {
+        **data,
+        "projectId": project_id,
+        "projectName": project.get("name"),
+        "status": "draft",
+        "createdBy": current_user["uid"],
+        "createdAt": datetime.now().isoformat(),
+        "updatedAt": datetime.now().isoformat()
+    }
+
+    doc_id = firebase.create_document("gst_returns", return_data)
+    return_data["id"] = doc_id
+
+    return ApiResponse(
+        success=True,
+        message="GST return created",
+        data=return_data
+    )
+
+
+@router.get("/projects/{project_id}/rcm-liability")
+async def get_project_rcm_liability(
+    project_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """Get Reverse Charge Mechanism liability for a specific project."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    filters = [("projectId", "==", project_id), ("rcmApplicable", "==", True)]
+
+    rcm_records = firebase.query_documents("purchase_invoices", filters)
+
+    total_liability = sum(r.get("rcmAmount", 0) for r in rcm_records)
+    pending_liability = sum(r.get("rcmAmount", 0) for r in rcm_records if not r.get("isPaid", False))
+
+    return ApiResponse(
+        success=True,
+        message="Project RCM liability retrieved",
+        data={
+            "projectId": project_id,
+            "projectName": project.get("name"),
+            "totalRCMLiability": round(total_liability, 2),
+            "pendingRCMLiability": round(pending_liability, 2),
+            "paidRCM": round(total_liability - pending_liability, 2),
+            "recordsCount": len(rcm_records)
+        }
+    )
+
+
+@router.get("/projects/{project_id}/input-credits")
+async def get_project_input_credits(
+    project_id: str,
+    status: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user)
+):
+    """Get input tax credit details for a specific project."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    filters = [("projectId", "==", project_id)]
+    if status:
+        filters.append(("status", "==", status))
+
+    credits = firebase.query_documents("input_credits", filters)
+
+    total_igst = sum(c.get("igst", 0) for c in credits)
+    total_cgst = sum(c.get("cgst", 0) for c in credits)
+    total_sgst = sum(c.get("sgst", 0) for c in credits)
+
+    return ApiResponse(
+        success=True,
+        message="Project input credits retrieved",
+        data={
+            "projectId": project_id,
+            "projectName": project.get("name"),
+            "totalCredits": {
+                "igst": round(total_igst, 2),
+                "cgst": round(total_cgst, 2),
+                "sgst": round(total_sgst, 2),
+                "total": round(total_igst + total_cgst + total_sgst, 2)
+            },
+            "credits": credits
+        }
+    )
+
+
+@router.get("/projects/{project_id}/composition-scheme")
+async def get_project_composition_scheme(
+    project_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """Get composition scheme eligibility for a project."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    # Get project financials
+    filters = [("projectId", "==", project_id)]
+    invoices = firebase.query_documents("invoices", filters)
+
+    annual_turnover = sum(i.get("amount", 0) for i in invoices)
+
+    # Composition scheme limit for Maharashtra is 1.5 crores
+    composition_limit = 15000000
+    is_eligible = annual_turnover <= composition_limit
+
+    return ApiResponse(
+        success=True,
+        message="Composition scheme details retrieved",
+        data={
+            "projectId": project_id,
+            "projectName": project.get("name"),
+            "annualTurnover": round(annual_turnover, 2),
+            "compositionLimit": composition_limit,
+            "isEligible": is_eligible,
+            "taxRate": 6.0 if is_eligible else None,  # 6% for composition scheme
+            "suggested": is_eligible and annual_turnover < 10000000
+        }
+    )
+
+
+@router.post("/projects/{project_id}/invoices")
+async def create_project_invoice(
+    project_id: str,
+    data: dict,
+    current_user: dict = Depends(get_current_user)
+):
+    """Create tax invoice for a specific project."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    invoice_data = {
+        **data,
+        "projectId": project_id,
+        "projectName": project.get("name"),
+        "createdBy": current_user["uid"],
+        "createdAt": datetime.now().isoformat(),
+        "updatedAt": datetime.now().isoformat()
+    }
+
+    doc_id = firebase.create_document("invoices", invoice_data)
+    invoice_data["id"] = doc_id
+
+    return ApiResponse(
+        success=True,
+        message="Invoice created",
+        data=invoice_data
+    )
+
+
+@router.get("/projects/{project_id}/e-way-bills")
+async def get_project_eway_bills(
+    project_id: str,
+    status: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user)
+):
+    """Get e-way bills for a specific project."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    filters = [("projectId", "==", project_id)]
+    if status:
+        filters.append(("status", "==", status))
+
+    bills = firebase.query_documents("eway_bills", filters)
+
+    return ApiResponse(
+        success=True,
+        message="E-way bills retrieved",
+        data={
+            "projectId": project_id,
+            "projectName": project.get("name"),
+            "totalBills": len(bills),
+            "activeBills": len([b for b in bills if b.get("status") == "active"]),
+            "bills": bills
+        }
+    )
+
+
+@router.post("/projects/{project_id}/tcs-records")
+async def create_project_tcs_record(
+    project_id: str,
+    data: dict,
+    current_user: dict = Depends(get_current_user)
+):
+    """Create TCS (Tax Collected at Source) record for a project."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    tcs_data = {
+        **data,
+        "projectId": project_id,
+        "projectName": project.get("name"),
+        "createdBy": current_user["uid"],
+        "createdAt": datetime.now().isoformat(),
+        "updatedAt": datetime.now().isoformat()
+    }
+
+    doc_id = firebase.create_document("tcs_records", tcs_data)
+    tcs_data["id"] = doc_id
+
+    return ApiResponse(
+        success=True,
+        message="TCS record created",
+        data=tcs_data
+    )

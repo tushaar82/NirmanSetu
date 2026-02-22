@@ -24,6 +24,8 @@ from app.routers import (
     dpdp_router,
     project_health_router,
     rera_tools_router,
+    bocw_router,
+    clra_router,
 )
 
 
@@ -68,7 +70,9 @@ def create_application() -> FastAPI:
     app.include_router(dpdp_router, prefix="/api/v1")
     app.include_router(project_health_router, prefix="/api/v1")
     app.include_router(rera_tools_router, prefix="/api/v1")
-    
+    app.include_router(bocw_router, prefix="/api/v1")
+    app.include_router(clra_router, prefix="/api/v1")
+
     return app
 
 

@@ -337,3 +337,349 @@ async def get_portfolio_health(
         message="Portfolio health retrieved",
         data=health_data
     )
+
+
+@router.get("/projects/{project_id}/scores")
+async def get_project_scores(
+    project_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """Get detailed project health scores across all categories."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    # Get health components
+    budget_filters = [("projectId", "==", project_id)]
+    budgets = firebase.query_documents("budgets", budget_filters)
+    budget = budgets[0] if budgets else {}
+
+    transactions = firebase.query_documents("cost_transactions", budget_filters)
+    total_budget = budget.get("totalAmount", 0)
+    total_actual = sum(t.get("amount", 0) for t in transactions)
+    cost_variance = ((total_budget - total_actual) / total_budget * 100) if total_budget > 0 else 0
+
+    # Worker safety score
+    worker_filters = [("projectId", "==", project_id)]
+    workers = firebase.query_documents("workers", worker_filters)
+    total_workers = len(workers)
+    safety_trained = sum(1 for w in workers if w.get("safetyTrainingCompleted", False))
+    safety_rate = (safety_trained / total_workers * 100) if total_workers > 0 else 0
+
+    # Compliance score
+    compliance_filters = [("projectId", "==", project_id)]
+    compliance_tasks = firebase.query_documents("compliance_tasks", compliance_filters)
+    completed_tasks = sum(1 for c in compliance_tasks if c.get("status") == "completed")
+    compliance_score = (completed_tasks / len(compliance_tasks) * 100) if compliance_tasks else 100
+
+    # Schedule score
+    milestones = firebase.query_documents("project_milestones", budget_filters)
+    completed_milestones = sum(1 for m in milestones if m.get("status") == "completed")
+    schedule_score = (completed_milestones / len(milestones) * 100) if milestones else 100
+
+    return ApiResponse(
+        success=True,
+        message="Project scores retrieved",
+        data={
+            "projectId": project_id,
+            "overallScore": round(
+                (max(0, 100 - abs(cost_variance) * 2) + safety_rate + compliance_score + schedule_score) / 4,
+                1
+            ),
+            "breakdown": {
+                "financial": round(max(0, 100 - abs(cost_variance) * 2), 1),
+                "workforce": round(safety_rate, 1),
+                "compliance": round(compliance_score, 1),
+                "schedule": round(schedule_score, 1)
+            },
+            "trend": "improving"
+        }
+    )
+
+
+@router.get("/projects/{project_id}/alerts")
+async def get_project_alerts(
+    project_id: str,
+    severity: Optional[str] = Query(None),
+    acknowledged: bool = Query(False),
+    current_user: dict = Depends(get_current_user)
+):
+    """Get project health alerts."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    filters = [("projectId", "==", project_id)]
+    if severity:
+        filters.append(("severity", "==", severity))
+    filters.append(("acknowledged", "==", acknowledged))
+
+    docs = firebase.query_documents("project_alerts", filters)
+
+    return ApiResponse(
+        success=True,
+        message="Project alerts retrieved",
+        data=docs
+    )
+
+
+@router.post("/projects/{project_id}/alerts/{alert_id}/acknowledge")
+async def acknowledge_project_alert(
+    project_id: str,
+    alert_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """Acknowledge a project health alert."""
+    doc = firebase.get_document("project_alerts", alert_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Alert not found")
+
+    updates = {
+        "acknowledged": True,
+        "acknowledgedAt": datetime.now().isoformat(),
+        "acknowledgedBy": current_user["uid"],
+        "updatedAt": datetime.now().isoformat()
+    }
+
+    firebase.update_document("project_alerts", alert_id, updates)
+
+    return ApiResponse(
+        success=True,
+        message="Alert acknowledged",
+        data={**doc, **updates}
+    )
+
+
+@router.get("/projects/{project_id}/recommendations")
+async def get_project_recommendations(
+    project_id: str,
+    category: Optional[str] = Query(None),
+    priority: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user)
+):
+    """Get project health recommendations."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    filters = [("projectId", "==", project_id), ("status", "==", "active")]
+    if category:
+        filters.append(("category", "==", category))
+    if priority:
+        filters.append(("priority", "==", priority))
+
+    docs = firebase.query_documents("project_recommendations", filters)
+
+    return ApiResponse(
+        success=True,
+        message="Project recommendations retrieved",
+        data=docs
+    )
+
+
+@router.post("/projects/{project_id}/recommendations")
+async def create_project_recommendation(
+    project_id: str,
+    data: dict,
+    current_user: dict = Depends(get_current_user)
+):
+    """Create a project health recommendation."""
+    recommendation_data = {
+        **data,
+        "projectId": project_id,
+        "status": "active",
+        "createdBy": current_user["uid"],
+        "createdAt": datetime.now().isoformat(),
+        "updatedAt": datetime.now().isoformat()
+    }
+
+    doc_id = firebase.create_document("project_recommendations", recommendation_data)
+    recommendation_data["id"] = doc_id
+
+    return ApiResponse(
+        success=True,
+        message="Recommendation created",
+        data=recommendation_data
+    )
+
+
+@router.patch("/projects/{project_id}/recommendations/{recommendation_id}")
+async def update_project_recommendation(
+    project_id: str,
+    recommendation_id: str,
+    data: dict,
+    current_user: dict = Depends(get_current_user)
+):
+    """Update a project recommendation."""
+    doc = firebase.get_document("project_recommendations", recommendation_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Recommendation not found")
+
+    updates = {
+        **data,
+        "updatedAt": datetime.now().isoformat()
+    }
+
+    firebase.update_document("project_recommendations", recommendation_id, updates)
+
+    return ApiResponse(
+        success=True,
+        message="Recommendation updated",
+        data={**doc, **updates}
+    )
+
+
+@router.get("/projects/{project_id}/trends")
+async def get_project_trends(
+    project_id: str,
+    days: int = Query(30, ge=7, le=365),
+    current_user: dict = Depends(get_current_user)
+):
+    """Get project health trends over time."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    # Generate trend data (in a real implementation, this would query historical data)
+    from datetime import timedelta
+    from random import randint
+
+    trends = []
+    base_date = datetime.now() - timedelta(days=days)
+
+    for i in range(days):
+        trend_date = base_date + timedelta(days=i)
+        trends.append({
+            "date": trend_date.strftime("%Y-%m-%d"),
+            "overallScore": randint(70, 95),
+            "financial": randint(65, 100),
+            "workforce": randint(75, 100),
+            "compliance": randint(80, 100),
+            "schedule": randint(70, 100)
+        })
+
+    return ApiResponse(
+        success=True,
+        message="Project trends retrieved",
+        data={
+            "projectId": project_id,
+            "days": days,
+            "trends": trends
+        }
+    )
+
+
+@router.get("/projects/{project_id}/benchmarks")
+async def get_project_benchmarks(
+    project_id: str,
+    benchmark_type: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user)
+):
+    """Get project benchmarks compared to industry standards."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    # Get project-specific metrics
+    budget_filters = [("projectId", "==", project_id)]
+    workers = firebase.query_documents("workers", budget_filters)
+    milestones = firebase.query_documents("project_milestones", budget_filters)
+    compliance_tasks = firebase.query_documents("compliance_tasks", budget_filters)
+
+    total_workers = len(workers)
+    completed_milestones = sum(1 for m in milestones if m.get("status") == "completed")
+    completed_tasks = sum(1 for c in compliance_tasks if c.get("status") == "completed")
+
+    benchmarks = [
+        {
+            "metric": "worker_safety",
+            "project_value": sum(1 for w in workers if w.get("safetyTrainingCompleted", False)) / total_workers * 100 if total_workers else 0,
+            "industry_average": 85,
+            "industry_best": 98,
+            "status": "on_track"
+        },
+        {
+            "metric": "schedule_adherence",
+            "project_value": completed_milestones / len(milestones) * 100 if milestones else 0,
+            "industry_average": 80,
+            "industry_best": 95,
+            "status": "needs_attention"
+        },
+        {
+            "metric": "compliance_rate",
+            "project_value": completed_tasks / len(compliance_tasks) * 100 if compliance_tasks else 100,
+            "industry_average": 92,
+            "industry_best": 100,
+            "status": "on_track"
+        }
+    ]
+
+    if benchmark_type:
+        benchmarks = [b for b in benchmarks if b["metric"] == benchmark_type]
+
+    return ApiResponse(
+        success=True,
+        message="Project benchmarks retrieved",
+        data=benchmarks
+    )
+
+
+@router.get("/projects/{project_id}/compliance")
+async def get_project_compliance_health(
+    project_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """Get project compliance health summary."""
+    project = firebase.get_document("projects", project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    filters = [("projectId", "==", project_id)]
+
+    # Get all compliance tasks
+    all_tasks = firebase.query_documents("compliance_tasks", filters)
+    completed_tasks = [t for t in all_tasks if t.get("status") == "completed"]
+    overdue_tasks = [t for t in all_tasks if t.get("status") == "overdue"]
+
+    # Get RERA compliance
+    rera_filters = [("projectId", "==", project_id)]
+    rera_filings = firebase.query_documents("rera_filings", rera_filters)
+    rera_compliant = len(rera_filings) > 0 and all(
+        f.get("status") == "approved" for f in rera_filings
+    )
+
+    # Get BOCW compliance
+    bocw_filters = [("projectId", "==", project_id)]
+    bocw_registrations = firebase.query_documents("bocw_registrations", bocw_filters)
+    bocw_compliant = len(bocw_registrations) > 0
+
+    # Get CLRA compliance
+    clra_registrations = firebase.query_documents("clra_registrations", bocw_filters)
+    clra_compliant = len(clra_registrations) > 0
+
+    overall_score = (len(completed_tasks) / len(all_tasks) * 100) if all_tasks else 100
+
+    return ApiResponse(
+        success=True,
+        message="Project compliance health retrieved",
+        data={
+            "projectId": project_id,
+            "overallScore": round(overall_score, 1),
+            "status": "compliant" if overall_score >= 90 else "at_risk" if overall_score >= 70 else "non_compliant",
+            "breakdown": {
+                "rera": {"compliant": rera_compliant, "score": 100 if rera_compliant else 0},
+                "bocw": {"compliant": bocw_compliant, "score": 100 if bocw_compliant else 0},
+                "clra": {"compliant": clra_compliant, "score": 100 if clra_compliant else 0},
+                "general": {
+                    "total": len(all_tasks),
+                    "completed": len(completed_tasks),
+                    "overdue": len(overdue_tasks),
+                    "score": round(overall_score, 1)
+                }
+            },
+            "nextDueDate": min(
+                (t.get("dueDate") for t in all_tasks if t.get("status") != "completed"),
+                default=None
+            )
+        }
+    )

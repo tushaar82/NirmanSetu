@@ -350,3 +350,337 @@ async def reject_request(
         message="Request rejected",
         data={**doc, **updates}
     )
+
+
+@router.get("/rules")
+async def get_approval_rules(
+    company_id: Optional[str] = Query(None),
+    rule_type: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user)
+):
+    """Get approval rules/filters."""
+    user_doc = firebase.get_document("users", current_user["uid"])
+    company_id = company_id or user_doc.get("companyId") if user_doc else None
+
+    filters = []
+    if company_id:
+        filters.append(("companyId", "==", company_id))
+    if rule_type:
+        filters.append(("ruleType", "==", rule_type))
+
+    docs = firebase.query_documents("approval_rules", filters)
+
+    return ApiResponse(
+        success=True,
+        message="Approval rules retrieved",
+        data=docs
+    )
+
+
+@router.post("/rules")
+async def create_approval_rule(
+    data: dict,
+    current_user: dict = Depends(get_current_user)
+):
+    """Create approval rule/filter."""
+    user_doc = firebase.get_document("users", current_user["uid"])
+    company_id = user_doc.get("companyId")
+
+    rule_data = {
+        **data,
+        "companyId": company_id,
+        "createdBy": current_user["uid"],
+        "isActive": True,
+        "createdAt": datetime.now().isoformat(),
+        "updatedAt": datetime.now().isoformat()
+    }
+
+    doc_id = firebase.create_document("approval_rules", rule_data)
+    rule_data["id"] = doc_id
+
+    return ApiResponse(
+        success=True,
+        message="Approval rule created",
+        data=rule_data
+    )
+
+
+@router.put("/rules/{rule_id}")
+async def update_approval_rule(
+    rule_id: str,
+    data: dict,
+    current_user: dict = Depends(get_current_user)
+):
+    """Update approval rule."""
+    doc = firebase.get_document("approval_rules", rule_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Rule not found")
+
+    updates = {
+        **data,
+        "updatedAt": datetime.now().isoformat()
+    }
+
+    firebase.update_document("approval_rules", rule_id, updates)
+
+    return ApiResponse(
+        success=True,
+        message="Rule updated",
+        data={**doc, **updates}
+    )
+
+
+@router.delete("/rules/{rule_id}")
+async def delete_approval_rule(
+    rule_id: str,
+    current_user: dict = Depends(get_current_user)
+):
+    """Delete approval rule."""
+    doc = firebase.get_document("approval_rules", rule_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Rule not found")
+
+    firebase.delete_document("approval_rules", rule_id)
+
+    return ApiResponse(
+        success=True,
+        message="Rule deleted"
+    )
+
+
+@router.get("/approvals/pending")
+async def get_all_pending_approvals(
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    current_user: dict = Depends(get_current_user)
+):
+    """Get all pending approvals with pagination."""
+    user_doc = firebase.get_document("users", current_user["uid"])
+    company_id = user_doc.get("companyId") if user_doc else None
+
+    filters = [
+        ("status", "in", ["pending", "in_review"])
+    ]
+    if company_id:
+        filters.append(("companyId", "==", company_id))
+
+    docs = firebase.query_documents("approval_requests", filters)
+
+    # Apply pagination
+    total = len(docs)
+    paginated = docs[offset:offset + limit]
+
+    return ApiResponse(
+        success=True,
+        message="Pending approvals retrieved",
+        data={
+            "items": paginated,
+            "total": total,
+            "limit": limit,
+            "offset": offset
+        }
+    )
+
+
+@router.get("/approvals/history")
+async def get_approvals_history(
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    current_user: dict = Depends(get_current_user)
+):
+    """Get approval history with filters."""
+    user_doc = firebase.get_document("users", current_user["uid"])
+    company_id = user_doc.get("companyId") if user_doc else None
+
+    filters = []
+    if company_id:
+        filters.append(("companyId", "==", company_id))
+    if status:
+        filters.append(("status", "==", status))
+
+    docs = firebase.query_documents("approval_requests", filters)
+
+    # Filter by date range if provided
+    if start_date:
+        docs = [d for d in docs if d.get("createdAt", "") >= start_date]
+    if end_date:
+        docs = [d for d in docs if d.get("createdAt", "") <= end_date]
+
+    # Sort by createdAt descending
+    docs.sort(key=lambda x: x.get("createdAt", ""), reverse=True)
+
+    # Apply pagination
+    total = len(docs)
+    paginated = docs[offset:offset + limit]
+
+    return ApiResponse(
+        success=True,
+        message="Approval history retrieved",
+        data={
+            "items": paginated,
+            "total": total,
+            "limit": limit,
+            "offset": offset
+        }
+    )
+
+
+@router.post("/approvals/submit")
+async def submit_approval(
+    data: dict,
+    current_user: dict = Depends(get_current_user)
+):
+    """Submit a new approval request."""
+    user_doc = firebase.get_document("users", current_user["uid"])
+    company_id = user_doc.get("companyId")
+
+    # Determine approvers based on amount and workflow
+    amount = data.get("amount", 0)
+    workflow_id = data.get("workflowId")
+
+    approvers = []
+    if workflow_id:
+        # Get workflow steps
+        step_filters = [("workflowId", "==", workflow_id)]
+        steps = firebase.query_documents("workflow_steps", step_filters, order_by="sequence")
+        approvers = [s.get("approverId") for s in steps if s.get("approverId")]
+
+    request_data = {
+        **data,
+        "companyId": company_id,
+        "requestorId": current_user["uid"],
+        "status": "pending",
+        "approvers": approvers,
+        "currentApproverIndex": 0,
+        "currentApproverId": approvers[0] if approvers else None,
+        "submittedAt": datetime.now().isoformat(),
+        "createdAt": datetime.now().isoformat(),
+        "updatedAt": datetime.now().isoformat()
+    }
+
+    doc_id = firebase.create_document("approval_requests", request_data)
+    request_data["id"] = doc_id
+
+    return ApiResponse(
+        success=True,
+        message="Approval submitted",
+        data=request_data
+    )
+
+
+@router.get("/summary")
+async def get_approval_summary(
+    company_id: Optional[str] = Query(None),
+    period: str = Query("30d"),
+    current_user: dict = Depends(get_current_user)
+):
+    """Get approval summary statistics."""
+    user_doc = firebase.get_document("users", current_user["uid"])
+    company_id = company_id or user_doc.get("companyId")
+
+    filters = [("companyId", "==", company_id)] if company_id else []
+    requests = firebase.query_documents("approval_requests", filters)
+
+    pending = [r for r in requests if r.get("status") in ["pending", "in_review"]]
+    approved = [r for r in requests if r.get("status") == "approved"]
+    rejected = [r for r in requests if r.get("status") == "rejected"]
+
+    total_amount = sum(r.get("amount", 0) for r in requests)
+    approved_amount = sum(r.get("amount", 0) for r in approved)
+    pending_amount = sum(r.get("amount", 0) for r in pending)
+
+    # Calculate average approval time
+    approval_times = []
+    for r in approved:
+        submitted = r.get("submittedAt")
+        approved_at = r.get("approvedAt")
+        if submitted and approved_at:
+            from datetime import datetime as dt
+            try:
+                submitted_dt = dt.fromisoformat(submitted.replace("Z", "+00:00"))
+                approved_dt = dt.fromisoformat(approved_at.replace("Z", "+00:00"))
+                approval_times.append((approved_dt - submitted_dt).total_seconds() / 3600)
+            except:
+                pass
+
+    avg_approval_time = sum(approval_times) / len(approval_times) if approval_times else 0
+
+    return ApiResponse(
+        success=True,
+        message="Approval summary retrieved",
+        data={
+            "period": period,
+            "counts": {
+                "total": len(requests),
+                "pending": len(pending),
+                "approved": len(approved),
+                "rejected": len(rejected)
+            },
+            "amounts": {
+                "total": round(total_amount, 2),
+                "approved": round(approved_amount, 2),
+                "pending": round(pending_amount, 2)
+            },
+            "averageApprovalTimeHours": round(avg_approval_time, 1),
+            "approvalRate": round(len(approved) / len(requests) * 100, 1) if requests else 0
+        }
+    )
+
+
+@router.post("/validate")
+async def validate_approval_request(
+    data: dict,
+    current_user: dict = Depends(get_current_user)
+):
+    """Validate approval request without submitting."""
+    user_doc = firebase.get_document("users", current_user["uid"])
+    company_id = user_doc.get("companyId")
+
+    errors = []
+    warnings = []
+
+    # Validate amount
+    amount = data.get("amount", 0)
+    if amount <= 0:
+        errors.append("Amount must be greater than 0")
+
+    # Check against approval limits
+    if company_id:
+        config_filters = [("companyId", "==", company_id)]
+        configs = firebase.query_documents("approval_configurations", config_filters)
+
+        for config in configs:
+            max_amount = config.get("maxAmount", float("inf"))
+            if amount > max_amount:
+                warnings.append(f"Amount exceeds limit for approval level: {max_amount}")
+
+    # Check required fields
+    required_fields = ["type", "description"]
+    for field in required_fields:
+        if not data.get(field):
+            errors.append(f"{field} is required")
+
+    # Validate workflow
+    workflow_id = data.get("workflowId")
+    if workflow_id:
+        workflow = firebase.get_document("approval_workflows", workflow_id)
+        if not workflow:
+            errors.append("Invalid workflow ID")
+        elif not workflow.get("isActive", True):
+            errors.append("Selected workflow is not active")
+
+    is_valid = len(errors) == 0
+
+    return ApiResponse(
+        success=True,
+        message="Validation completed",
+        data={
+            "isValid": is_valid,
+            "errors": errors,
+            "warnings": warnings,
+            "canSubmit": is_valid
+        }
+    )

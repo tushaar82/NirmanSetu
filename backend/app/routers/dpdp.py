@@ -287,6 +287,195 @@ async def create_dpo_details(
     )
 
 
+@router.get("/consents")
+async def get_consent_records(
+    data_subject_type: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user)
+):
+    """Get consent management records."""
+    user_doc = firebase.get_document("users", current_user["uid"])
+    company_id = user_doc.get("companyId") if user_doc else None
+
+    filters = [("companyId", "==", company_id)] if company_id else []
+    if data_subject_type:
+        filters.append(("dataSubjectType", "==", data_subject_type))
+    if status:
+        filters.append(("status", "==", status))
+
+    docs = firebase.query_documents("consent_records", filters)
+
+    return ApiResponse(
+        success=True,
+        message="Consent records retrieved",
+        data=docs
+    )
+
+
+@router.post("/consents")
+async def create_consent_record(
+    data: dict,
+    current_user: dict = Depends(get_current_user)
+):
+    """Create consent record."""
+    user_doc = firebase.get_document("users", current_user["uid"])
+    company_id = user_doc.get("companyId")
+
+    consent_data = {
+        **data,
+        "companyId": company_id,
+        "createdBy": current_user["uid"],
+        "status": "active",
+        "createdAt": datetime.now().isoformat(),
+        "updatedAt": datetime.now().isoformat()
+    }
+
+    doc_id = firebase.create_document("consent_records", consent_data)
+    consent_data["id"] = doc_id
+
+    return ApiResponse(
+        success=True,
+        message="Consent record created",
+        data=consent_data
+    )
+
+
+@router.post("/consents/{consent_id}/withdraw")
+async def withdraw_consent(
+    consent_id: str,
+    data: dict,
+    current_user: dict = Depends(get_current_user)
+):
+    """Withdraw consent."""
+    doc = firebase.get_document("consent_records", consent_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Consent record not found")
+
+    updates = {
+        "status": "withdrawn",
+        "withdrawnAt": datetime.now().isoformat(),
+        "withdrawalReason": data.get("reason"),
+        "updatedAt": datetime.now().isoformat()
+    }
+
+    firebase.update_document("consent_records", consent_id, updates)
+
+    return ApiResponse(
+        success=True,
+        message="Consent withdrawn",
+        data={**doc, **updates}
+    )
+
+
+@router.get("/aadhaar-data")
+async def get_aadhaar_data(
+    worker_id: Optional[str] = Query(None),
+    masked: bool = Query(True),
+    current_user: dict = Depends(get_current_user)
+):
+    """Get Aadhaar data (masked by default for privacy)."""
+    user_doc = firebase.get_document("users", current_user["uid"])
+    company_id = user_doc.get("companyId") if user_doc else None
+
+    filters = [("companyId", "==", company_id)] if company_id else []
+    if worker_id:
+        filters.append(("workerId", "==", worker_id))
+
+    docs = firebase.query_documents("aadhaar_data", filters)
+
+    # Mask Aadhaar numbers if requested
+    if masked:
+        for doc in docs:
+            aadhaar = doc.get("aadhaarNumber", "")
+            if aadhaar and len(aadhaar) >= 4:
+                doc["aadhaarNumber"] = "XXXX-XXXX-" + aadhaar[-4:]
+            doc["biometricData"] = "[REDACTED]"
+
+    return ApiResponse(
+        success=True,
+        message="Aadhaar data retrieved",
+        data=docs
+    )
+
+
+@router.post("/data-breach-reports")
+async def report_data_breach(
+    data: dict,
+    current_user: dict = Depends(get_current_user)
+):
+    """Report a data breach incident."""
+    user_doc = firebase.get_document("users", current_user["uid"])
+    company_id = user_doc.get("companyId")
+
+    breach_data = {
+        **data,
+        "companyId": company_id,
+        "reportedBy": current_user["uid"],
+        "status": "reported",
+        "reportedAt": datetime.now().isoformat(),
+        "createdAt": datetime.now().isoformat(),
+        "updatedAt": datetime.now().isoformat()
+    }
+
+    doc_id = firebase.create_document("data_breach_reports", breach_data)
+    breach_data["id"] = doc_id
+
+    return ApiResponse(
+        success=True,
+        message="Data breach reported",
+        data=breach_data
+    )
+
+
+@router.get("/consent-templates")
+async def get_consent_templates(
+    template_type: Optional[str] = Query(None),
+    current_user: dict = Depends(get_current_user)
+):
+    """Get consent form templates."""
+    user_doc = firebase.get_document("users", current_user["uid"])
+    company_id = user_doc.get("companyId") if user_doc else None
+
+    filters = [("companyId", "==", company_id)] if company_id else []
+    if template_type:
+        filters.append(("templateType", "==", template_type))
+
+    docs = firebase.query_documents("consent_templates", filters)
+
+    return ApiResponse(
+        success=True,
+        message="Consent templates retrieved",
+        data=docs
+    )
+
+
+@router.post("/consent-templates")
+async def create_consent_template(
+    data: dict,
+    current_user: dict = Depends(get_current_user)
+):
+    """Create consent form template."""
+    user_doc = firebase.get_document("users", current_user["uid"])
+    company_id = user_doc.get("companyId")
+
+    template_data = {
+        **data,
+        "companyId": company_id,
+        "createdBy": current_user["uid"],
+        "createdAt": datetime.now().isoformat(),
+        "updatedAt": datetime.now().isoformat()
+    }
+
+    doc_id = firebase.create_document("consent_templates", template_data)
+    template_data["id"] = doc_id
+
+    return ApiResponse(
+        success=True,
+        message="Consent template created",
+        data=template_data
+    )
+
+
 @router.post("/data-erasure-requests")
 async def create_erasure_request(
     data: dict,
