@@ -1,0 +1,40 @@
+import { setupWorker } from "msw/browser";
+import {
+  authHandlers,
+  projectHandlers,
+  workerHandlers,
+  attendanceHandlers,
+  reraHandlers,
+  financialHandlers,
+  documentHandlers,
+  contractorHandlers,
+  dashboardHandlers,
+  safetyHandlers,
+  dprHandlers,
+  paymentsHandlers,
+  complianceHandlers,
+  costControlHandlers,
+  labourWelfareHandlers,
+  approvalMatrixHandlers,
+  projectHealthHandlers,
+} from "./handlers";
+
+export const worker = setupWorker(
+  ...authHandlers,
+  ...projectHandlers,
+  ...workerHandlers,
+  ...attendanceHandlers,
+  ...reraHandlers,
+  ...financialHandlers,
+  ...documentHandlers,
+  ...contractorHandlers,
+  ...dashboardHandlers,
+  ...safetyHandlers,
+  ...dprHandlers,
+  ...paymentsHandlers,
+  ...complianceHandlers,
+  ...costControlHandlers,
+  ...labourWelfareHandlers,
+  ...approvalMatrixHandlers,
+  ...projectHealthHandlers
+);

@@ -1,0 +1,1486 @@
+I have created the following plan after thorough exploration and analysis of the codebase. Follow the below plan verbatim. Trust the files and references. Do not re-verify what's written in the plan. Explore only when absolutely necessary. First implement all the proposed file changes and then I'll review all the changes together at the end.
+
+# NirmanSetu Portal — Implementation Specs
+
+## Observations
+
+NirmanSetu is a multi-tenant SaaS compliance command center for Indian real estate developers, covering MahaRERA QPR filing, CLRA/BOCW labour registers, GST/TDS tracking, and document management. The PRD specifies PostgreSQL RLS for tenant isolation, high-fidelity PDF generation, and an Excel-like attendance grid. The user has chosen **React.js + FastAPI** (diverging from the Next.js/Node.js stack in the PRD), which is a clean separation of concerns. The demo-first approach means the frontend ships independently using mocked data before the real API is ready.
+
+## Approach
+
+The frontend and backend are fully decoupled via a versioned REST API contract (`/api/v1/...`). The frontend uses **MSW (Mock Service Worker)** to intercept all API calls and return realistic demo data — this lets both teams work in parallel from day one. A single `VITE_USE_DEMO_API` flag switches between demo and real API without touching component code. The backend implements the same contract using FastAPI with async SQLAlchemy and PostgreSQL RLS.
+
+---
+
+# SPEC 1 — Frontend
+
+## Tech Stack
+
+| Concern | Library |
+|---|---|
+| Framework | React 18 + Vite 5 |
+| Language | TypeScript (strict) |
+| Styling | TailwindCSS v3 + shadcn/ui |
+| Routing | React Router v6 |
+| Server State | TanStack Query v5 |
+| Client State | Zustand v4 |
+| Forms | React Hook Form v7 + Zod v3 |
+| Tables | TanStack Table v8 |
+| Charts | Recharts v2 |
+| HTTP Client | Axios |
+| Demo API | MSW v2 (Mock Service Worker) |
+| PDF Preview | `@react-pdf-viewer/core` |
+| File Upload | React Dropzone |
+| Notifications | Sonner |
+| Date Handling | date-fns |
+| Icons | Lucide React |
+| Maps | React Leaflet / MapLibre GL |
+| QR/Barcode | `react-qr-code` / `html5-qrcode` |
+| Signature Pad | `react-signature-canvas` |
+| Video Player | `react-player` |
+| Virtual Scroll | `@tanstack/react-virtual` |
+| Drag & Drop | `@dnd-kit/core` |
+| Rich Text Editor | TipTap / Lexical |
+| Data Grid | `ag-grid-react` (for Excel-like grids) |
+
+---
+
+## Project Structure
+
+```
+frontend/
+├── src/
+│   ├── api/                  # Axios instances + typed API functions
+│   │   ├── client.ts         # Base Axios config (baseURL, interceptors)
+│   │   ├── auth.api.ts
+│   │   ├── projects.api.ts
+│   │   ├── workers.api.ts
+│   │   ├── attendance.api.ts
+│   │   ├── rera.api.ts
+│   │   ├── financial.api.ts
+│   │   └── documents.api.ts
+│   ├── mocks/                # MSW demo API layer
+│   │   ├── browser.ts        # MSW browser setup
+│   │   ├── handlers/
+│   │   │   ├── auth.handlers.ts
+│   │   │   ├── projects.handlers.ts
+│   │   │   ├── workers.handlers.ts
+│   │   │   ├── attendance.handlers.ts
+│   │   │   ├── rera.handlers.ts
+│   │   │   ├── financial.handlers.ts
+│   │   │   └── documents.handlers.ts
+│   │   └── fixtures/         # Static JSON demo data
+│   ├── components/
+│   │   ├── ui/               # shadcn/ui base components
+│   │   ├── layout/
+│   │   │   ├── AppShell.tsx  # Sidebar + TopBar wrapper
+│   │   │   ├── Sidebar.tsx
+│   │   │   └── TopBar.tsx
+│   │   └── shared/           # Reusable domain components
+│   ├── pages/
+│   │   ├── auth/
+│   │   ├── dashboard/
+│   │   ├── rera/
+│   │   ├── labour/
+│   │   ├── financial/
+│   │   ├── documents/
+│   │   └── settings/
+│   ├── hooks/                # Custom React hooks
+│   ├── stores/               # Zustand stores
+│   ├── types/                # Shared TypeScript interfaces
+│   └── utils/
+├── .env.development          # VITE_USE_DEMO_API=true
+└── .env.production           # VITE_USE_DEMO_API=false
+```
+
+---
+
+## Demo API Strategy
+
+In `src/main.tsx`, conditionally start MSW before rendering:
+
+```
+if (import.meta.env.VITE_USE_DEMO_API === 'true') {
+  // start MSW worker → intercepts all /api/v1/* calls
+}
+```
+
+Every MSW handler mirrors the exact same URL, method, and response shape as the real FastAPI endpoint. This means **zero component changes** when switching to real API — only the env flag changes.
+
+---
+
+## Module 1 — Authentication
+
+### Pages
+- `LoginPage` — Email/password form, optional TOTP field (shown after first factor), "Remember me" checkbox
+- `ForgotPasswordPage` — Email input, success state
+
+### State (`authStore.ts` — Zustand)
+- `user`, `token`, `role`, `companyId`, `isAuthenticated`
+- `login()`, `logout()`, `refreshToken()`
+
+### Route Guard
+- `ProtectedRoute` component wraps all authenticated routes; redirects to `/login` if not authenticated
+- `RoleGuard` component accepts `allowedRoles[]` prop; renders `403` page if role not permitted
+
+### API Calls (`auth.api.ts`)
+- `POST /api/v1/auth/login` → `{ access_token, refresh_token, user }`
+- `POST /api/v1/auth/refresh`
+- `POST /api/v1/auth/logout`
+
+---
+
+## Module 2 — Dashboard
+
+### Page: `DashboardPage`
+
+**Layout (3-column grid on desktop):**
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│  NirmanSetu                    🔔 Notifications  [User ▼]   │
+├──────────────────────────────────────────────────────────────┤
+│  SIDEBAR          │  MAIN CONTENT                            │
+│  ─────────────    │  ┌──────────┐ ┌──────────┐ ┌──────────┐ │
+│  📊 Dashboard     │  │ 3 Due    │ │12 Compliant│ │1 Overdue │ │
+│  🏗️ RERA Studio  │  │ This Week│ │This Month │ │⚠️ Risk   │ │
+│  👷 Labour Center │  └──────────┘ └──────────┘ └──────────┘ │
+│  💰 Financial Hub │                                          │
+│  📁 Documents     │  Compliance Calendar (Next 30 Days)      │
+│  ⚙️ Settings      │  ┌────────────────────────────────────┐  │
+│                   │  │ Mar 15 │ Sunrise QPR Due           │  │
+│                   │  │ Mar 18 │ CLRA License Renewal      │  │
+│                   │  └────────────────────────────────────┘  │
+│                   │                                          │
+│                   │  Project Health Overview (Recharts)      │
+│                   │  [Bar chart: Compliant / At Risk / Late] │
+│                   │                                          │
+│                   │  Recent Activity Feed                    │
+└───────────────────┴──────────────────────────────────────────┘
+```
+
+**Components:**
+- `ComplianceSummaryCards` — 6 stat cards with color-coded status (green/amber/red)
+  - RERA Compliance Score
+  - Labour Compliance Score
+  - Financial Compliance Score
+  - EHS Safety Score
+  - Contractor Compliance Rate
+  - Overall Project Health
+- `ComplianceCalendar` — Sortable list of upcoming deadlines with days-remaining badge
+- `ProjectHealthChart` — Recharts `BarChart` showing project compliance distribution
+- `SafetyTrendChart` — Line chart showing incident trends over time — NEW
+- `FinancialOverviewWidget` — Mini cash flow and escrow status — NEW
+- `ContractorComplianceGauge` — Radial gauge for contractor health — NEW
+- `ActivityFeed` — Timestamped list of recent actions by team members
+- `QuickActions` — Floating action buttons:
+  - "Generate QPR"
+  - "Add Attendance"
+  - "Upload Document"
+  - "Report Incident" — NEW
+  - "Schedule Audit" — NEW
+  - "Verify Contractor" — NEW
+- `RiskAlertBanner` — Top banner for high-priority compliance risks — NEW
+- `AIInsightsCard` — AI-generated suggestions for compliance improvement — NEW
+
+---
+
+## Module 3 — RERA Studio
+
+### Pages
+- `RERAProjectListPage` — Card grid of all projects with compliance status badge
+- `RERAProjectDetailPage` — Tabs: Overview | QPR History | Escrow | Documents
+- `QPRWizardPage` — Multi-step wizard
+
+### QPR Wizard Steps (stepper UI)
+
+```
+Step 1: Project Details    → Pre-filled from project master, editable
+Step 2: Physical Progress  → Sliders per construction stage + photo upload
+Step 3: Financial Summary  → Escrow balance, expenditure, units sold
+Step 4: Review & Validate  → System checks (photo count ≥ 10, escrow ≥ 70%)
+Step 5: Export             → Download PDF / ZIP compliance package
+```
+
+**Components:**
+- `ProjectStatusBadge` — Color pill: Compliant / At Risk / Overdue
+- `EscrowMeter` — Radial progress chart (Recharts `RadialBarChart`) showing 70% threshold line
+- `ProgressPhotoUploader` — React Dropzone grid, max 10MB/file, JPG/PNG only, thumbnail preview
+- `QPRFormPreview` — Side-by-side: form inputs (left) + live PDF preview iframe (right)
+- `ComplianceChecklist` — Validation items with ✅/❌ icons before export
+
+### API Calls (`rera.api.ts`)
+- `GET /api/v1/projects` — list with compliance status
+- `GET /api/v1/projects/:id/rera-filings`
+- `POST /api/v1/projects/:id/rera-filings` — create QPR
+- `PATCH /api/v1/rera-filings/:id` — update QPR
+- `POST /api/v1/rera-filings/:id/generate-pdf` — trigger PDF generation job
+- `GET /api/v1/rera-filings/:id/pdf-status` — poll job status
+
+---
+
+## Module 4 — Labour Center
+
+### Pages
+- `ContractorListPage` — Table with license expiry alerts
+- `WorkerListPage` — TanStack Table, virtualized, 10k+ rows
+- `AttendanceGridPage` — Excel-like grid
+- `WageCalculationPage` — Monthly wage processing
+- `FormGeneratorPage` — Generate Form V / XV / XVI
+
+### Attendance Grid
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│  Attendance: Project Sunrise — March 2025    [Save] [Export] │
+├──────────────────────────────────────────────────────────────┤
+│  Worker Name    │ 1 │ 2 │ 3 │ 4 │ 5 │ ... │ 31 │ Total Days │
+├─────────────────┼───┼───┼───┼───┼───┼─────┼────┼────────────┤
+│ Rajesh Kumar    │ P │ P │ A │ P │ H │ ... │ P  │ 24         │
+│ Sunil Sharma    │ P │ A │ P │ P │ P │ ... │ A  │ 22         │
+└─────────────────┴───┴───┴───┴───┴───┴─────┴────┴────────────┘
+│  P=Present  A=Absent  H=Half Day  O=Overtime                 │
+└──────────────────────────────────────────────────────────────┘
+```
+
+**Components:**
+- `AttendanceGrid` — Custom grid using `contentEditable` cells or a lightweight spreadsheet-like component; keyboard navigation (Tab/Arrow keys); color-coded cells (green=P, red=A, yellow=H, blue=O)
+- `WorkerProfileModal` — Photo, masked Aadhaar, bank details, 90-day BOCW tracker
+- `WageCalculationPanel` — Shows PF (12%), ESI (0.75%), PT deductions; minimum wage validation alert
+- `FormGeneratorStepper` — Step-by-step form builder with live PDF preview
+- `BulkImportModal` — CSV upload with column mapping, error rows highlighted
+
+### API Calls (`workers.api.ts`, `attendance.api.ts`)
+- `GET /api/v1/projects/:id/workers`
+- `POST /api/v1/workers` / `PATCH /api/v1/workers/:id`
+- `POST /api/v1/workers/bulk-import` — CSV upload
+- `GET /api/v1/projects/:id/attendance?month=YYYY-MM`
+- `PUT /api/v1/attendance/bulk` — save entire month grid
+- `POST /api/v1/projects/:id/wages/calculate?month=YYYY-MM`
+- `POST /api/v1/forms/generate` — `{ form_type, project_id, month_year }`
+## Module 5 — Financial Hub
+
+### Pages
+- `ProjectLedgerPage` — Transaction list with debit/credit columns
+- `GSTInvoicePage` — Invoice creation form + HSN code lookup
+- `TDSTrackerPage` — Section 194C/194J entries, quarterly summary
+- `TaxExposureDashboardPage` — Embedded GST cost breakdown chart
+
+**Components:**
+- `LedgerTable` — TanStack Table with running balance column
+- `GSTInvoiceForm` — Auto-calculates CGST/SGST/IGST based on supply type; RCM toggle
+- `TDSEntryForm` — Entity type selector auto-sets rate (1% / 2% / 10%)
+- `TaxExposureChart` — Recharts `PieChart` showing GST embedded cost breakdown
+
+### API Calls (`financial.api.ts`)
+- `GET /api/v1/projects/:id/ledger`
+- `POST /api/v1/invoices`
+- `GET /api/v1/projects/:id/tds-entries`
+- `POST /api/v1/tds-entries`
+- `GET /api/v1/projects/:id/gstr3b-summary`
+---
+
+## Module 5 — Financial Hub
+
+### Pages
+- `ProjectLedgerPage` — Transaction list with debit/credit columns
+- `GSTInvoicePage` — Invoice creation form + HSN code lookup
+- `TDSTrackerPage` — Section 194C/194J entries, quarterly summary
+- `TaxExposureDashboardPage` — Embedded GST cost breakdown chart
+
+**Components:**
+- `LedgerTable` — TanStack Table with running balance column
+- `GSTInvoiceForm` — Auto-calculates CGST/SGST/IGST based on supply type; RCM toggle
+- `TDSEntryForm` — Entity type selector auto-sets rate (1% / 2% / 10%)
+- `TaxExposureChart` — Recharts `PieChart` showing GST embedded cost breakdown
+
+### API Calls (`financial.api.ts`)
+- `GET /api/v1/projects/:id/ledger`
+- `POST /api/v1/invoices`
+- `GET /api/v1/projects/:id/tds-entries`
+- `POST /api/v1/tds-entries`
+- `GET /api/v1/projects/:id/gstr3b-summary`
+
+---
+
+## Module 6 — Document Management
+
+### Pages
+- `DocumentVaultPage` — Folder tree (left) + file grid (right)
+- `DocumentViewerPage` — PDF.js viewer with annotation layer
+
+**Components:**
+- `FolderTree` — Collapsible tree: Project → RERA / Labour / Photos / Accounting
+- `FileGrid` — Thumbnail cards with version badge, status chip, action menu
+- `PDFViewer` — `@react-pdf-viewer/core` with zoom, page nav, download
+- `AnnotationLayer` — Sticky note pins on PDF coordinates
+- `VersionHistoryDrawer` — Slide-in panel listing v1, v2, v3... with diff timestamps
+- `ApprovalActionBar` — Approve / Reject buttons + comment modal (for Compliance Officer / Admin roles)
+
+### API Calls (`documents.api.ts`)
+- `GET /api/v1/projects/:id/documents`
+- `POST /api/v1/documents/upload` — multipart form
+- `GET /api/v1/documents/:id/versions`
+- `POST /api/v1/documents/:id/approve`
+- `POST /api/v1/documents/:id/annotations`
+
+---
+
+## Module 7 — Settings
+
+- `CompanySettingsPage` — Company profile, RERA registration number, subscription tier
+- `UserManagementPage` — Invite users, assign roles, deactivate
+- `ComplianceCalendarPage` — Configure deadline reminders (15/7/3/1 day)
+- `MinimumWageConfigPage` — Upload quarterly minimum wage CSV
+- `IntegrationSettingsPage` — Configure third-party integrations (Tally, SAP, biometric devices)
+- `NotificationPreferencesPage` — Granular notification settings per module
+
+---
+
+## Module 8 — EHS (Environment, Health & Safety) Center — NEW
+
+Based on the Occupational Safety, Health and Working Conditions Code 2020 (OSH), this module ensures comprehensive workplace safety compliance.
+
+### Pages
+- `SafetyDashboardPage` — Safety metrics, incident trends, compliance score
+- `IncidentManagementPage` — Report, track, and analyze workplace incidents
+- `AuditInspectionPage` — Schedule and track safety audits and inspections
+- `PPEManagementPage` — Personal Protective Equipment inventory and issuance tracking
+- `SafetyTrainingPage` — Training schedules, certifications, compliance tracking
+
+### Components:
+- `IncidentReportForm` — Structured incident capture with photo evidence, witness statements
+- `SafetyScoreCard` — Visual safety performance metrics with trend analysis
+- `AuditChecklistBuilder` — Customizable checklists for different site types
+- `PPEIssueTracker` — Track PPE issuance, returns, and replacement cycles
+- `TrainingCalendar` — Schedule safety training sessions with attendance tracking
+- `HazardAlertSystem` — Real-time hazard notifications to site workers
+
+### API Calls (`ehs.api.ts`)
+- `GET /api/v1/projects/:id/safety-metrics` — Safety KPIs and trends
+- `POST /api/v1/incidents` — Report new incident
+- `GET /api/v1/projects/:id/incidents` — List all incidents with filters
+- `POST /api/v1/audits` — Schedule safety audit
+- `GET /api/v1/audits/:id/checklist` — Get audit checklist template
+- `PUT /api/v1/audits/:id` — Update audit findings
+- `GET /api/v1/workers/:id/training` — Get worker training history
+- `POST /api/v1/training` — Schedule training session
+
+### Database Tables
+```
+incidents           → id, project_id, company_id, incident_type, severity,
+                      description, location, date_time, reported_by,
+                      witnesses, photos, root_cause, corrective_action,
+                      status, closed_at, created_at
+
+safety_audits       → id, project_id, company_id, audit_type, scheduled_date,
+                      conducted_by, checklist_template, findings, score,
+                      status, next_audit_date, created_at
+
+ppe_inventory       → id, project_id, item_type, quantity_issued, quantity_available,
+                      unit_cost, supplier, expiry_date, created_at
+
+ppe_issuance        → id, worker_id, ppe_item_id, issue_date, return_date,
+                      condition_notes, issued_by
+
+training_sessions   → id, company_id, training_type, trainer_name, scheduled_date,
+                      duration_hours, location, materials_path, created_at
+
+training_attendance → id, session_id, worker_id, attendance_status,
+                      certification_number, expiry_date
+```
+
+---
+
+## Module 9 — Subcontractor Management Hub — NEW
+
+Comprehensive contractor compliance management with automated document validation and license tracking.
+
+### Pages
+- `SubcontractorDirectoryPage` — Master list with compliance status indicators
+- `ContractorDetailPage` — Profile with licenses, insurance, work history
+- `DocumentVerificationPage` — Automated validation of contractor documents
+- `ComplianceScorecardPage` — Contractor performance and compliance ratings
+
+### Components:
+- `ContractorComplianceBadge` — Color-coded compliance status (Green/Yellow/Red)
+- `DocumentUploader` — AI-powered document classification and validation
+- `LicenseExpiryAlert` — Automated alerts for license/insurance renewals (30/15/7 days)
+- `WorkOrderTracker` — Track active work orders by contractor
+- `ComplianceChecklist` — Mandatory items: GST registration, PF/ESI codes, Safety compliance
+
+### API Calls (`contractors.api.ts`)
+- `GET /api/v1/contractors` — List with compliance filters
+- `POST /api/v1/contractors` — Add new contractor
+- `PATCH /api/v1/contractors/:id` — Update contractor details
+- `POST /api/v1/contractors/:id/documents` — Upload compliance documents
+- `GET /api/v1/contractors/:id/compliance-score` — Get compliance rating
+- `POST /api/v1/contractors/:id/verify-documents` — Trigger AI document verification
+
+### Database Schema Additions
+```
+contractor_documents → id, contractor_id, document_type (license/insurance/gst/pan),
+                       file_path, document_number, valid_from, valid_to,
+                       verification_status, ai_confidence_score, verified_by, created_at
+
+contractor_compliance_logs → id, contractor_id, check_date, compliance_status,
+                              missing_items, score, checked_by
+```
+
+---
+
+## Module 10 — Advanced Labour Compliance — ENHANCED
+
+Based on the latest Labour Codes 2020 and BOCW welfare requirements.
+
+### Additional Features:
+- **Health Check-up Tracking**: Annual health check-up scheduling and tracking per worker
+- **Floor Wage Compliance**: Monitor floor wage adherence as per government notifications
+- **Working Hours Monitor**: Real-time tracking of 8 hours/day, 48 hours/week compliance
+- **Migrant Worker Portal**: Benefit portability tracking for inter-state workers
+- **Appointment Letter Management**: Generate and track formal employment letters
+- **Gender Compliance Dashboard**: Track gender ratios, prohibited work types, equal pay compliance
+
+### API Additions (`workers.api.ts`)
+- `GET /api/v1/workers/:id/health-checkups` — Health check-up history
+- `POST /api/v1/workers/:id/health-checkup` — Record health check-up
+- `GET /api/v1/projects/:id/working-hours-compliance` — Hours compliance report
+- `GET /api/v1/workers/:id/appointment-letter` — Generate appointment letter
+- `POST /api/v1/migrant-workers/register` — Register inter-state worker
+- `GET /api/v1/projects/:id/gender-compliance` — Gender compliance metrics
+
+### Database Additions
+```
+health_checkups     → id, worker_id, checkup_date, facility_name, doctor_name,
+                      basic_parameters (JSONB), fitness_status, next_due_date,
+                      report_path, created_at
+
+working_hours_daily → id, worker_id, date, hours_worked, break_hours,
+                      overtime_hours, compliance_status
+
+migrant_workers     → id, worker_id, native_state, native_district,
+                      bocw_registration_native, benefit_portability_status
+```
+
+---
+
+## Module 11 — AI & Automation Engine — NEW
+
+AI-powered features for predictive compliance and workflow automation.
+
+### Features:
+- **Document OCR & Classification**: Auto-classify uploaded documents using AI
+- **Compliance Risk Prediction**: ML models to predict compliance risks
+- **Automated Form Filling**: AI-assisted population of regulatory forms
+- **Anomaly Detection**: Detect unusual patterns in attendance/wage data
+- **Smart Reminders**: Context-aware notification system
+
+### Components:
+- `DocumentAIProcessor` — OCR and auto-classification interface
+- `RiskPredictionDashboard` — Visual risk heat maps and predictions
+- `SmartFormAssistant` — AI suggestions while filling forms
+- `AnomalyAlertCard` — Data quality and fraud detection alerts
+
+### API Endpoints (`ai.api.ts`)
+- `POST /api/v1/ai/classify-document` — AI document classification
+- `GET /api/v1/ai/compliance-risk/:project_id` — Risk prediction scores
+- `POST /api/v1/ai/suggest-form-data` — AI form filling suggestions
+- `GET /api/v1/ai/detect-anomalies` — Data anomaly detection
+
+### Celery Tasks (`ai_tasks.py`)
+- `analyze_compliance_risk_task` — Scheduled risk analysis
+- `process_document_ai_task` — Async document OCR and classification
+- `detect_fraud_patterns_task` — Anomaly detection on wage/attendance data
+
+---
+
+## Module 13 — Audit & Inspection Management — NEW
+
+Comprehensive audit trail and inspection management for regulatory compliance.
+
+### Pages
+- `AuditPlannerPage` — Schedule internal and external audits
+- `InspectionTrackerPage` — Track regulatory inspections
+- `FindingManagementPage` — Manage audit findings and corrective actions
+- `AuditHistoryPage` — Historical audit reports and trends
+
+### Components:
+- `AuditCalendar` — Visual audit schedule with conflict detection
+- `FindingTracker` — Track corrective action status
+- `AuditReportBuilder` — Generate formatted audit reports
+- `ComplianceEvidenceVault` — Store and organize compliance evidence
+
+### Database Tables
+```
+audits              → id, project_id, company_id, audit_type (internal/external/regulatory),
+                      audit_scope, scheduled_date, auditor_name, auditor_organization,
+                      checklist_template, status, report_path, created_at
+
+audit_findings      → id, audit_id, finding_type, severity, description,
+                      root_cause, corrective_action, responsible_person,
+                      target_date, completion_date, status, evidence_path
+
+inspections         → id, project_id, regulatory_body, inspection_type,
+                      inspection_date, inspecting_officer, findings,
+                      compliance_status, next_inspection_due
+```
+
+---
+
+## Module 14 — Equipment & Asset Compliance — NEW
+
+Track construction equipment compliance, maintenance, and operator certifications.
+
+### Features:
+- **Equipment Registry**: Master equipment database with compliance docs
+- **Maintenance Scheduling**: Preventive maintenance tracking
+- **Operator Certification**: Track operator licenses and renewals
+- **Safety Equipment**: Crane, hoist, scaffolding safety inspections
+
+### Database Tables
+```
+equipment           → id, project_id, equipment_type, make, model, serial_number,
+                      year_of_manufacture, purchase_date, insurance_expiry,
+                      registration_number, status
+
+equipment_documents → id, equipment_id, document_type, file_path, valid_from, valid_to
+
+maintenance_records → id, equipment_id, maintenance_type, date, description,
+                      service_provider, cost, next_due_date
+
+operator_licenses   → id, worker_id, license_type, license_number, issuing_authority,
+                      valid_from, valid_to, equipment_categories (JSONB)
+```
+
+---
+
+## Module 15 — Multi-Jurisdiction Compliance — ENHANCED
+
+Support for developers operating across multiple Indian states with different RERA regulations.
+
+### Features:
+- **State-wise RERA Templates**: Karnataka RERA, MahaRERA, Tamil Nadu RERA, etc.
+- **Unified Compliance Dashboard**: Cross-state compliance overview
+- **Jurisdiction-specific Forms**: Auto-select correct form templates
+- **Inter-state Worker Management**: Handle migrant worker compliance across states
+
+### Database Additions
+```
+rera_jurisdictions  → id, state_name, rera_name, website, qpr_due_dates (JSONB),
+                      form_templates (JSONB), special_requirements
+
+multi_state_projects → id, project_id, primary_state, other_states (JSONB),
+                       state_specific_compliance (JSONB)
+```
+
+---
+
+## UI Design Tokens (TailwindCSS config)
+
+| Token | Value | Usage |
+|---|---|---|
+| `primary` | `#1E40AF` | Buttons, links, active nav |
+| `secondary` | `#059669` | Success, compliant status |
+| `warning` | `#D97706` | Due soon, alerts |
+| `danger` | `#DC2626` | Overdue, errors |
+| `surface` | `#F3F4F6` | Page backgrounds |
+| `text-primary` | `#1F2937` | Body text |
+| Font | Inter + JetBrains Mono | Body + financial figures |
+
+---
+
+## Notification System
+
+- `NotificationBell` in TopBar — badge count from `GET /api/v1/notifications`
+- `NotificationDrawer` — slide-in panel with read/unread states
+- `Sonner` toast for real-time feedback (form saves, PDF ready, errors)
+
+---
+
+# SPEC 2 — Backend
+
+## Tech Stack
+
+| Concern | Library |
+|---|---|
+| Framework | FastAPI 0.111+ |
+| Language | Python 3.11+ |
+| ORM | SQLAlchemy 2.0 (async) |
+| Migrations | Alembic |
+| Validation | Pydantic v2 |
+| Auth | python-jose (JWT) + passlib (bcrypt) |
+| Database | PostgreSQL 15 |
+| Cache/Sessions | Redis 7 (via `redis-py` async) |
+| Background Jobs | Celery 5 + Redis broker |
+| PDF Generation | WeasyPrint (HTML→PDF) |
+| Excel Generation | openpyxl |
+| File Storage | MinIO SDK (S3-compatible) |
+| TOTP | pyotp |
+| CORS | FastAPI built-in |
+| Testing | pytest + httpx |
+
+---
+
+## Project Structure
+
+```
+backend/
+├── app/
+│   ├── main.py               # FastAPI app factory, middleware, router registration
+│   ├── config.py             # Settings (pydantic-settings, reads .env)
+│   ├── database.py           # Async SQLAlchemy engine + session factory
+│   ├── dependencies.py       # get_db, get_current_user, require_role
+│   ├── models/               # SQLAlchemy ORM models
+│   │   ├── company.py
+│   │   ├── user.py
+│   │   ├── project.py
+│   │   ├── rera_filing.py
+│   │   ├── contractor.py
+│   │   ├── worker.py
+│   │   ├── attendance.py
+│   │   ├── wage_calculation.py
+│   │   ├── document.py
+│   │   ├── audit_log.py
+│   │   └── form_template.py
+│   ├── schemas/              # Pydantic v2 request/response schemas
+│   │   ├── auth.py
+│   │   ├── project.py
+│   │   ├── rera.py
+│   │   ├── worker.py
+│   │   ├── attendance.py
+│   │   ├── financial.py
+│   │   └── document.py
+│   ├── routers/              # FastAPI APIRouter per domain
+│   │   ├── auth.py
+│   │   ├── projects.py
+│   │   ├── rera.py
+│   │   ├── workers.py
+│   │   ├── attendance.py
+│   │   ├── financial.py
+│   │   ├── documents.py
+│   │   ├── notifications.py
+│   │   └── settings.py
+│   ├── services/             # Business logic layer
+│   │   ├── auth_service.py
+│   │   ├── rera_service.py
+│   │   ├── wage_service.py
+│   │   ├── pdf_service.py
+│   │   ├── excel_service.py
+│   │   └── storage_service.py
+│   ├── tasks/                # Celery tasks
+│   │   ├── celery_app.py
+│   │   ├── pdf_tasks.py
+│   │   └── excel_tasks.py
+│   ├── middleware/
+│   │   ├── rls_middleware.py # Sets app.current_tenant_id session var
+│   │   └── audit_middleware.py
+│   └── utils/
+│       ├── security.py       # JWT encode/decode, bcrypt helpers
+│       ├── rls.py            # PostgreSQL RLS session variable helpers
+│       └── validators.py     # Aadhaar masking, PAN format, etc.
+├── alembic/
+│   ├── env.py
+│   └── versions/
+├── templates/                # HTML templates for PDF generation (WeasyPrint)
+│   ├── form_v.html
+│   ├── form_xv.html
+│   ├── form_xvi.html
+│   ├── rera_qpr.html
+│   └── payslip.html
+├── tests/
+├── .env
+└── requirements.txt
+```
+
+---
+
+## Database Schema
+
+### PostgreSQL RLS Setup
+
+Every table that holds tenant data has a `company_id` column. RLS policies are applied via Alembic migrations:
+
+```sql
+-- Example policy (applied in migration)
+ALTER TABLE workers ENABLE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation ON workers
+  USING (company_id = current_setting('app.current_tenant_id')::UUID);
+```
+
+`rls_middleware.py` sets this session variable on every request after JWT validation:
+```
+SET LOCAL app.current_tenant_id = '<uuid>';
+```
+
+### Core Tables
+
+```
+companies          → id, name, registration_number, rera_registration, address (JSONB),
+                     subscription_tier, storage_quota_gb, created_at
+
+users              → id, company_id, email, password_hash, role, phone,
+                     is_active, mfa_secret, last_login, created_at
+
+projects           → id, company_id, rera_project_id, name, location (JSONB),
+                     project_type, start_date, expected_completion, total_units,
+                     total_area_sqft, status, escrow_account_details (JSONB), created_by
+
+rera_filings       → id, project_id, quarter, form_type, construction_progress_percent,
+                     financial_progress_percent, escrow_utilization_percent, units_sold,
+                     area_sold_sqft, revenue_realized_inr, compliance_status,
+                     generated_pdf_path, filed_date, acknowledgment_number,
+                     created_by, approved_by, created_at
+
+rera_photos        → id, filing_id, photo_type, file_path, uploaded_at, metadata (JSONB)
+
+contractors        → id, company_id, name, license_number, license_valid_from,
+                     license_valid_to, license_authority, contact_details (JSONB),
+                     pf_code, esi_code, status
+
+workers            → id, contractor_id, project_id, company_id, name, father_name,
+                     date_of_birth, gender, category, designation, aadhaar_mask (4 chars),
+                     pan_encrypted, bank_account (JSONB encrypted), date_of_joining,
+                     status, bocw_registration
+
+attendance_records → id, worker_id, date, status, hours_worked, overtime_hours,
+                     site_id, marked_by, created_at
+
+wage_calculations  → id, worker_id, month_year, days_worked, basic_wage, da, hra,
+                     overtime_amount, total_earnings, pf_deduction, esi_deduction,
+                     professional_tax, advance_deduction, total_deductions,
+                     net_payable, payment_status, generated_payslip_path
+
+documents          → id, project_id, company_id, document_type, title, file_path,
+                     file_size_bytes, mime_type, version, status, uploaded_by,
+                     approved_by, created_at, updated_at
+
+document_approvals → id, document_id, approver_id, action, comments, created_at
+
+audit_logs         → id, user_id, company_id, action, entity_type, entity_id,
+                     ip_address, user_agent, timestamp, metadata (JSONB)
+
+form_templates     → id, form_code, form_name, jurisdiction, template_html,
+                     version, effective_from, effective_to
+
+notifications      → id, user_id, company_id, type, title, body, is_read,
+                     entity_type, entity_id, priority, action_url, created_at
+
+notification_preferences → id, user_id, module, notification_type, email_enabled,
+                     push_enabled, sms_enabled, frequency, created_at
+
+financial_entries  → id, project_id, company_id, entry_type (debit/credit),
+                     category, amount, gst_rate, hsn_code, tds_section,
+                     tds_rate, description, date, created_by
+
+budget_tracking    → id, project_id, category, budgeted_amount, actual_amount,
+                     variance_percent, alert_threshold, created_at
+
+forecasts          → id, project_id, forecast_type, period, predicted_amount,
+                     confidence_score, model_version, created_at
+
+compliance_scores  → id, project_id, module, score, max_score, last_calculated,
+                     calculation_breakdown (JSONB), trend (JSONB)
+
+invoices           → id, project_id, company_id, invoice_number, party_name,
+                     party_gstin, supply_type (intra/inter), line_items (JSONB),
+                     subtotal, cgst, sgst, igst, total, is_rcm, status, created_at
+```
+
+---
+
+## API Endpoints
+
+### Auth Router (`/api/v1/auth`)
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/login` | Email + password → JWT pair |
+| POST | `/refresh` | Refresh token → new access token |
+| POST | `/logout` | Invalidate refresh token (Redis blacklist) |
+| POST | `/verify-totp` | Validate TOTP code (second factor) |
+| POST | `/forgot-password` | Send reset link (in-app notification) |
+
+### Projects Router (`/api/v1/projects`)
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/` | List all projects for tenant (with compliance status) |
+| POST | `/` | Create project |
+| GET | `/:id` | Project detail |
+| PATCH | `/:id` | Update project |
+| DELETE | `/:id` | Soft delete |
+| GET | `/:id/compliance-summary` | Aggregated compliance health |
+
+### RERA Router (`/api/v1/rera`)
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/projects/:id/filings` | List QPRs for project |
+| POST | `/projects/:id/filings` | Create new QPR |
+| PATCH | `/filings/:id` | Update QPR draft |
+| POST | `/filings/:id/submit` | Submit for approval |
+| POST | `/filings/:id/generate-pdf` | Enqueue Celery PDF task |
+| GET | `/filings/:id/pdf-status` | Poll Celery task status |
+| POST | `/filings/:id/photos` | Upload progress photos |
+| GET | `/filings/:id/escrow-check` | Validate 70% rule |
+
+### Workers Router (`/api/v1/workers`)
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/projects/:id/workers` | Paginated worker list |
+| POST | `/` | Add worker |
+| PATCH | `/:id` | Update worker |
+| DELETE | `/:id` | Soft delete |
+| POST | `/bulk-import` | CSV upload → background validation |
+| GET | `/:id/bocw-days` | Count 90-day BOCW eligibility |
+
+### Attendance Router (`/api/v1/attendance`)
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/projects/:id?month=YYYY-MM` | Full month grid for all workers |
+| PUT | `/bulk` | Save entire month grid (upsert) |
+| GET | `/projects/:id/summary?month=YYYY-MM` | Aggregated totals |
+
+### Wages Router (`/api/v1/wages`)
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/projects/:id/calculate?month=YYYY-MM` | Run wage calculation engine |
+| GET | `/projects/:id?month=YYYY-MM` | Wage register data |
+| POST | `/generate-form-xvi` | Enqueue Form XVI PDF task |
+| POST | `/generate-payslips` | Enqueue batch payslip PDF task |
+
+### Forms Router (`/api/v1/forms`)
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/generate` | `{ form_type, project_id, params }` → enqueue PDF |
+| GET | `/status/:task_id` | Poll generation status |
+| GET | `/download/:task_id` | Stream generated PDF |
+
+### Financial Router (`/api/v1/financial`)
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/projects/:id/ledger` | Paginated ledger entries |
+| POST | `/invoices` | Create GST invoice |
+| GET | `/projects/:id/invoices` | List invoices |
+| POST | `/tds-entries` | Record TDS deduction |
+| GET | `/projects/:id/tds-entries` | List TDS entries |
+| GET | `/projects/:id/gstr3b-summary` | GSTR-3B export data |
+| GET | `/projects/:id/tax-exposure` | Embedded GST cost breakdown |
+
+### Documents Router (`/api/v1/documents`)
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/projects/:id/documents` | Folder tree + file list |
+| POST | `/upload` | Multipart upload → MinIO |
+| GET | `/:id` | Document metadata |
+| GET | `/:id/versions` | Version history |
+| POST | `/:id/approve` | Approve/reject with comment |
+| POST | `/:id/annotations` | Add PDF annotation |
+| DELETE | `/:id` | Soft delete |
+
+### Notifications Router (`/api/v1/notifications`)
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/` | List notifications for current user |
+| PATCH | `/:id/read` | Mark as read |
+| PATCH | `/read-all` | Mark all as read |
+| GET | `/preferences` | Get notification preferences |
+| PATCH | `/preferences` | Update notification preferences |
+| POST | `/push-subscribe` | Subscribe to push notifications |
+
+### EHS Router (`/api/v1/ehs`) — NEW
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/projects/:id/safety-metrics` | Safety KPIs dashboard |
+| POST | `/incidents` | Report safety incident |
+| GET | `/projects/:id/incidents` | List incidents with filters |
+| GET | `/incidents/:id` | Incident details |
+| POST | `/audits` | Schedule safety audit |
+| GET | `/audits/:id` | Get audit details |
+| PUT | `/audits/:id` | Update audit findings |
+| GET | `/workers/:id/training` | Worker training history |
+| POST | `/training` | Schedule training session |
+| GET | `/projects/:id/ppm-compliance` | PPE compliance status |
+
+### Subcontractor Router (`/api/v1/contractors`) — NEW
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/` | List contractors with compliance status |
+| POST | `/` | Add new contractor |
+| GET | `/:id` | Contractor details |
+| PATCH | `/:id` | Update contractor |
+| POST | `/:id/documents` | Upload compliance documents |
+| POST | `/:id/verify` | Trigger AI document verification |
+| GET | `/:id/compliance-score` | Get compliance rating |
+| GET | `/alerts/expiring` | Get expiring licenses/insurance alerts |
+
+### AI & Analytics Router (`/api/v1/ai`) — NEW
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/classify-document` | AI document classification |
+| GET | `/compliance-risk/:project_id` | ML-based risk prediction |
+| POST | `/suggest-form-data` | AI form filling assistance |
+| GET | `/detect-anomalies` | Fraud/anomaly detection |
+| GET | `/projects/:id/forecasts` — NEW | Financial and compliance forecasts |
+
+### Audit Router (`/api/v1/audits`) — NEW
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/` | List audits |
+| POST | `/` | Schedule new audit |
+| GET | `/:id` | Audit details |
+| GET | `/:id/findings` | Get audit findings |
+| POST | `/:id/findings` | Add finding |
+| PATCH | `/findings/:id` | Update finding status |
+| GET | `/reports/summary` — NEW | Audit summary report |
+
+---
+
+## NEW — Mobile App Specifications
+
+### Tech Stack
+| Concern | Library |
+|---|---|
+| Framework | React Native 0.73+ / Flutter 3.16+ |
+| State Management | Zustand / Riverpod |
+| Offline Support | WatermelonDB / Hive |
+| Push Notifications | Firebase Cloud Messaging |
+| Biometric Auth | React Native Biometrics / Local Auth |
+| Maps | React Native Maps / Google Maps Flutter |
+| Camera | React Native Vision Camera / CameraX |
+
+### Features
+- **Offline-First Attendance**: Record attendance offline, sync when connected
+- **Site Photo Capture**: Geo-tagged photos with timestamp verification
+- **Safety Incident Reporting**: Quick incident capture with voice notes
+- **Document Scanner**: AI-powered document scanning and upload
+- **Push Notifications**: Real-time compliance alerts and reminders
+- **Biometric Login**: Fingerprint/Face ID authentication
+- **Equipment Check-in/out**: QR code-based equipment tracking
+- **Worker Self-Service**: View payslips, attendance, raise grievances
+
+---
+
+## NEW — Third-Party Integrations
+
+### Accounting Software
+- **Tally Prime**: Direct integration for ledger sync
+- **SAP Business One**: Enterprise ERP integration
+- **Zoho Books**: SME accounting integration
+- **QuickBooks**: International project support
+
+### Government Portals
+- **MahaRERA API**: Direct QPR submission (when available)
+- **EPFO API**: PF contribution verification
+- **ESIC API**: ESI compliance verification
+- **GSTN API**: GST return validation
+
+### Communication
+- **WhatsApp Business API**: Automated compliance alerts
+- **SMS Gateway**: Twilio, Exotel, MSG91
+- **Email Service**: SendGrid, AWS SES
+- **Video Conferencing**: Jitsi for remote training
+
+---
+
+## NEW — Advanced Analytics & Reporting
+
+### Compliance Scorecard
+- Overall project compliance score (0-100)
+- Module-wise breakdown (RERA, Labour, Financial, EHS)
+- Trend analysis over time
+- Peer benchmarking (anonymized)
+
+### Predictive Analytics
+- **Compliance Risk Score**: ML model predicting non-compliance risk
+- **Financial Forecasting**: Cash flow and expense predictions
+- **Attendance Pattern Analysis**: Predict absenteeism, optimize workforce
+- **Escrow Shortfall Prediction**: Early warning for 70% rule violations
+
+### Report Types
+1. **Executive Dashboard**: High-level KPIs for leadership
+2. **Compliance Health Report**: Detailed compliance status
+3. **Labour Welfare Report**: BOCW, CLRA compliance summary
+4. **Financial Compliance Report**: GST, TDS reconciliation
+5. **Safety Performance Report**: Incident analysis, safety trends
+6. **Audit Trail Report**: Complete activity log for auditors
+
+### Export Formats
+- PDF (formatted reports)
+- Excel (data analysis)
+- CSV (bulk data export)
+- JSON (API integration)
+- PowerBI/Tableau connectors
+
+---
+
+## NEW — Security & Compliance Enhancements
+
+### Data Security
+- **Encryption at Rest**: AES-256 for database encryption
+- **Encryption in Transit**: TLS 1.3 for all communications
+- **PII Masking**: Automatic masking of sensitive fields in logs
+- **Data Retention**: Automated archival and purging policies
+- **Backup Strategy**: Daily encrypted backups with 30-day retention
+
+### Access Control
+- **RBAC (Role-Based Access Control)**: Granular permissions
+- **ABAC (Attribute-Based Access Control)**: Context-aware access
+- **IP Whitelisting**: Restrict access by IP ranges
+- **Session Management**: Concurrent session limits, timeout handling
+- **Audit Logging**: Immutable audit trail for all actions
+
+### Compliance Certifications
+- **ISO 27001**: Information security management
+- **SOC 2 Type II**: Security, availability, confidentiality
+- **GDPR**: Data protection for international operations
+- **RBI Cyber Security**: For payment-related features
+
+---
+
+## NEW — Disaster Recovery & Business Continuity
+
+### RPO/RTO Targets
+- **RPO (Recovery Point Objective)**: 15 minutes
+- **RTO (Recovery Time Objective)**: 1 hour
+
+### DR Strategy
+- **Multi-Region Deployment**: Active-passive across AWS Mumbai & Pune
+- **Database Replication**: Real-time streaming replication
+- **Automated Failover**: Route 53 health checks with automatic switchover
+- **Backup Testing**: Monthly DR drill with full restoration
+
+---
+
+## NEW — Performance & Scalability
+
+### Performance Targets
+- **API Response Time**: p95 < 200ms
+- **Page Load Time**: < 2 seconds
+- **PDF Generation**: < 10 seconds for 50-page documents
+- **Concurrent Users**: Support 10,000+ active users
+- **Data Volume**: Handle 100M+ records per tenant
+
+### Caching Strategy
+- **Redis**: Session storage, frequent queries, rate limiting
+- **CDN**: Static assets, PDF downloads, document previews
+- **Application Cache**: In-memory caching for reference data
+- **Database Query Cache**: Cached results for expensive aggregations
+
+### Scaling Approach
+- **Horizontal Scaling**: Kubernetes auto-scaling based on CPU/memory
+- **Database Sharding**: Tenant-based sharding for large deployments
+- **Read Replicas**: Separate read-only replicas for reporting queries
+- **Async Processing**: Celery workers for background jobs
+
+---
+
+## Service Layer
+
+### `wage_service.py`
+- `calculate_wages(project_id, month_year)` — reads attendance, applies basic/DA/HRA rates per worker category, calculates PF (12%), ESI (0.75%), PT (Maharashtra slab), OT (2× for hours > 8/day), validates against minimum wage database, returns `WageCalculationResult`
+
+### `pdf_service.py`
+- `render_form(form_code, context_data)` — loads HTML template from `form_templates` table, renders with Jinja2, passes to WeasyPrint, returns PDF bytes
+- Templates: `form_v.html`, `form_xv.html`, `form_xvi.html`, `rera_qpr.html`, `payslip.html`
+
+### `rera_service.py`
+- `check_escrow_compliance(filing_id)` — validates 70% rule, returns `{ compliant: bool, percentage: float, alert_level: str }`
+- `generate_qpr_package(filing_id)` — assembles PDF + photos into ZIP
+
+### `storage_service.py`
+- `upload_file(bucket, key, data)` → MinIO
+- `get_presigned_url(bucket, key, expiry_seconds)` → signed URL for frontend download
+
+---
+
+## Background Jobs (Celery)
+
+### `pdf_tasks.py`
+- `generate_pdf_task(form_code, context_data, output_key)` — renders PDF, uploads to MinIO, updates task status in Redis
+- `generate_batch_payslips_task(wage_ids[])` — generates individual PDFs, zips, uploads
+- `generate_safety_report_task(project_id, date_range)` — generates safety compliance report
+- `generate_audit_report_task(audit_id)` — generates comprehensive audit report
+
+### `excel_tasks.py`
+- `generate_form_xvi_excel_task(project_id, month_year)` — builds openpyxl workbook with 3 sheets (Summary, Worker Details, Bank Transfer List), uploads to MinIO
+- `generate_ehs_register_task(project_id, year)` — Generates annual EHS compliance register
+- `generate_contractor_compliance_report_task(company_id)` — Contractor compliance summary
+
+### `ai_tasks.py` — NEW
+- `classify_document_task(document_id)` — AI classification of uploaded documents
+- `analyze_compliance_risk_task(project_id)` — ML-based risk analysis
+- `detect_anomalies_task(project_id, module)` — Fraud detection in attendance/wages
+- `extract_document_data_task(document_id)` — OCR and data extraction
+
+### `notification_tasks.py` — NEW
+- `send_compliance_reminders_task()` — Scheduled compliance deadline reminders
+- `send_expiry_alerts_task()` — License/insurance expiry notifications
+- `push_notification_task(user_ids, message)` — FCM push notifications
+- `email_digest_task()` — Daily/weekly email digests
+
+### `sync_tasks.py` — NEW
+- `sync_tally_task(company_id)` — Sync financial data with Tally
+- `sync_epfo_task(company_id)` — Sync PF data with EPFO
+- `sync_gstn_task(company_id)` — Sync GST data with GSTN
+
+### `maintenance_tasks.py` — NEW
+- `cleanup_old_logs_task()` — Archive old audit logs
+- `generate_monthly_reports_task()` — Scheduled monthly compliance reports
+- `backup_database_task()` — Automated database backup
+- `update_compliance_scores_task()` — Recalculate compliance scores
+
+---
+
+## Service Layer Additions
+
+### `ehs_service.py` — NEW
+- `calculate_safety_score(project_id)` — Calculate overall safety performance score
+- `generate_incident_trend_analysis(project_id, period)` — Analyze incident patterns
+- `schedule_mandatory_training(project_id)` — Auto-schedule required safety training
+- `check_ppe_compliance(project_id)` — Verify PPE compliance status
+
+### `ai_service.py` — NEW
+- `classify_document(file_bytes, mime_type)` — AI document classification
+- `extract_form_data(document_image, form_type)` — OCR-based form data extraction
+- `predict_compliance_risk(project_id)` — ML model for risk prediction
+- `detect_fraud_patterns(project_id, module)` — Anomaly detection algorithms
+- `suggest_form_autofill(form_type, project_id)` — AI-powered form suggestions
+
+### `contractor_service.py` — NEW
+- `calculate_compliance_score(contractor_id)` — Calculate contractor compliance rating
+- `verify_document_authenticity(document_id)` — AI-powered document verification
+- `check_expiring_compliance(company_id)` — Find expiring licenses/insurance
+- `validate_contractor_eligibility(contractor_id, project_id)` — Check if eligible for work
+
+### `analytics_service.py` — NEW
+- `generate_compliance_dashboard(company_id)` — Build compliance dashboard data
+- `forecast_escrow_compliance(project_id)` — Predict escrow shortfall risk
+- `analyze_attendance_patterns(project_id)` — Workforce pattern analysis
+- `calculate_financial_projections(project_id)` — Financial forecasting
+
+### `notification_service.py` — NEW
+- `send_multichannel_notification(user_id, message, channels)` — Email/SMS/Push
+- `schedule_reminder(entity_type, entity_id, reminder_date)` — Schedule future reminders
+- `create_compliance_alert(project_id, alert_type, severity)` — Create compliance alerts
+- `send_digest_emails(frequency)` — Send scheduled digest emails
+
+### `integration_service.py` — NEW
+- `sync_with_tally(company_id, sync_config)` — Tally integration
+- `verify_pf_contribution(worker_id, month)` — EPFO verification
+- `validate_gst_return(company_id, return_period)` — GSTN validation
+- `submit_to_rera(project_id, filing_id)` — RERA portal submission (when API available)
+
+---
+
+## Security Implementation
+
+### JWT Flow
+```
+Login → bcrypt verify → issue access_token (15 min) + refresh_token (7 days, stored in Redis)
+Every request → Bearer token → decode → set RLS session var → proceed
+Refresh → validate refresh_token in Redis → issue new access_token
+Logout → delete refresh_token from Redis
+```
+
+### RLS Middleware (`rls_middleware.py`)
+- Runs as FastAPI middleware after auth
+- Executes `SET LOCAL app.current_tenant_id = :company_id` on every DB connection before query
+
+### Rate Limiting
+- Use `slowapi` (FastAPI-compatible) — 100 req/min per IP, 10 login attempts per 5 min
+
+### PII Handling
+- Aadhaar: store only last 4 digits (`aadhaar_mask`)
+- PAN: encrypt with AES-256 using `cryptography` library before storing
+- Bank account: encrypt JSONB field at application level
+
+---
+
+## Compliance Business Logic
+
+### Wage Calculation Rules
+| Deduction | Rate | Trigger |
+|---|---|---|
+| PF (Employee) | 12% of basic | Always |
+| PF (Employer) | 12% of basic | Always |
+| ESI (Employee) | 0.75% of gross | Gross ≤ ₹21,000/month |
+| ESI (Employer) | 3.25% of gross | Gross ≤ ₹21,000/month |
+| Professional Tax | Maharashtra slab | Monthly gross |
+| OT | 2× daily rate | Hours > 8/day or > 48/week |
+
+### RERA Escrow Rule
+- Alert if `escrow_balance / total_collections < 0.70` for more than 7 consecutive days
+- Notification created automatically via Celery scheduled task (daily check)
+
+### TDS Rules
+| Section | Payee Type | Rate | Threshold |
+|---|---|---|---|
+| 194C | Individual/HUF | 1% | > ₹30,000 single / ₹1,00,000 annual |
+| 194C | Company/Firm | 2% | > ₹30,000 single / ₹1,00,000 annual |
+| 194J | Professional | 10% | > ₹50,000 annual (FY 2025-26) |
+| 194H | Commission | 5% | > ₹15,000 annual |
+| 194I | Rent | 10% | > ₹2,40,000 annual |
+| 194IA | Property Transfer | 1% | > ₹50,00,000 |
+
+### Labour Code 2020 Compliance Rules — NEW
+| Requirement | Rule | Penalty for Non-Compliance |
+|---|---|---|
+| Working Hours | Max 8 hours/day, 48 hours/week | ₹1,00,000 - ₹5,00,000 fine |
+| Weekly Holiday | One day mandatory rest per week | ₹50,000 fine |
+| Overtime | 2× normal wages for hours beyond 8/day | Back wages + 100% penalty |
+| Floor Wage | No worker below government-notified floor wage | ₹20,000 - ₹50,000 per worker |
+| Health Check-up | Annual free health check-up for all workers | Warning → License cancellation |
+| Appointment Letter | Mandatory written appointment letter within 3 months | ₹50,000 fine |
+| Migrant Workers | Registration and benefit portability required | ₹10,000 - ₹50,000 fine |
+| Gender Equality | Equal pay for same work, no gender discrimination | ₹20,000 - ₹1,00,000 fine |
+
+### EHS Compliance Thresholds — NEW
+| Parameter | Limit | Frequency |
+|---|---|---|
+| Noise Level | < 85 dB (8-hour exposure) | Daily monitoring |
+| Dust (PM10) | < 100 μg/m³ | Continuous |
+| Dust (PM2.5) | < 60 μg/m³ | Continuous |
+| Working at Height | > 2m requires harness | Per activity |
+| Excavation Depth | > 1.5m requires shoring | Per site |
+| Fire Extinguishers | 1 per 200 sqm | Monthly check |
+| First Aid Boxes | 1 per 150 workers | Weekly check |
+| Safety Training | All workers within 7 days of joining | Per worker |
+| Tool Box Talk | Daily before shift | Daily |
+
+### Multi-State RERA Due Dates — NEW
+| State | RERA Name | QPR Due Dates |
+|---|---|---|
+| Maharashtra | MahaRERA | Jan 20, Apr 20, Jul 20, Oct 20 |
+| Karnataka | K-RERA | Within 1 month of quarter end |
+| Tamil Nadu | TNRERA | Within 45 days of quarter end |
+| Telangana | TS-RERA | Within 1 month of quarter end |
+| Gujarat | G-RERA | Within 1 month of quarter end |
+| Delhi | D-RERA | Within 1 month of quarter end |
+
+---
+
+## Parallel Development Contract
+
+Both teams agree on this API contract from day one. The frontend MSW handlers return data matching these exact Pydantic response schemas. When the backend is ready, only `VITE_USE_DEMO_API=false` is needed.
+
+```mermaid
+sequenceDiagram
+    participant FE as Frontend (React)
+    participant MSW as MSW Demo Layer
+    participant API as FastAPI Backend
+    participant DB as PostgreSQL
+
+    Note over FE,MSW: Phase 1 — Demo API (VITE_USE_DEMO_API=true)
+    FE->>MSW: GET /api/v1/projects
+    MSW-->>FE: Mock JSON (fixtures/projects.json)
+
+    Note over FE,API: Phase 2 — Real API (VITE_USE_DEMO_API=false)
+    FE->>API: GET /api/v1/projects
+    API->>DB: SELECT * FROM projects WHERE company_id = :tenant (RLS)
+    DB-->>API: Rows
+    API-->>FE: JSON (same shape as mock)
+```
+
+---
+
+## Environment Configuration
+
+### Frontend (`.env.development`)
+```
+VITE_API_BASE_URL=http://localhost:8000
+VITE_USE_DEMO_API=true
+```
+
+### Frontend (`.env.production`)
+```
+VITE_API_BASE_URL=https://api.nirmansetu.in
+VITE_USE_DEMO_API=false
+```
+
+### Backend (`.env`)
+```
+DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/nirmansetu
+REDIS_URL=redis://localhost:6379/0
+SECRET_KEY=<256-bit random>
+ALGORITHM=HS256
+ACCESS_TOKEN_EXPIRE_MINUTES=15
+REFRESH_TOKEN_EXPIRE_DAYS=7
+MINIO_ENDPOINT=localhost:9000
+MINIO_ACCESS_KEY=...
+MINIO_SECRET_KEY=...
+ENCRYPTION_KEY=<AES-256 key for PII>
+AI_SERVICE_URL=https://api.openai.com/v1  # or self-hosted LLM
+ML_MODEL_PATH=/models/compliance-risk-v1.pkl
+FCM_SERVER_KEY=<Firebase Cloud Messaging Key>
+TALLY_INTEGRATION_HOST=localhost:9000
+EPFO_API_KEY=...
+GSTN_API_KEY=...
+```
+
+---
+
+## Implementation Roadmap
+
+### Phase 1 — Core Foundation (Months 1-2)
+**Modules:** Authentication, Dashboard, Basic Project Management
+- User management and RBAC
+- Company onboarding
+- Basic project CRUD
+- Dashboard with compliance summary
+- MSW demo layer setup
+
+### Phase 2 — RERA & Financial Hub (Months 3-4)
+**Modules:** RERA Studio, Financial Hub, Document Management
+- QPR wizard with PDF generation
+- GST invoice and TDS tracking
+- Document vault with version control
+- Escrow compliance monitoring
+
+### Phase 3 — Labour Center (Months 5-6)
+**Modules:** Labour Center, Attendance, Wages
+- Worker database with PII encryption
+- Excel-like attendance grid
+- Wage calculation engine (PF/ESI/PT)
+- Form V/XV/XVI generation
+
+### Phase 4 — EHS & Subcontractor (Months 7-8)
+**Modules:** EHS Center, Subcontractor Management
+- Incident management
+- Safety audit workflows
+- PPE tracking
+- Contractor compliance scoring
+- Document verification AI
+
+### Phase 5 — Advanced Features (Months 9-10)
+**Modules:** AI Analytics, Mobile App, Advanced Integrations
+- Biometric attendance integration
+- AI-powered document classification
+- Compliance risk prediction
+- React Native mobile app
+- WhatsApp notifications
+
+### Phase 6 — Integrations & Scale (Months 11-12)
+**Modules:** Third-party Integrations, Performance Optimization
+- Tally/SAP integration
+- EPFO/GSTN API integration
+- WhatsApp notifications
+- Performance tuning
+- Security hardening
+
+---
+
+## Success Metrics
+
+### User Adoption
+- **Monthly Active Users (MAU)**: Target 80% of licensed users
+- **Feature Adoption**: Top 5 features used by 70% of users
+- **Mobile App Adoption**: 60% of users using mobile app
+
+### Compliance Outcomes
+- **QPR On-time Filing**: >95% filed before due date
+- **Labour Compliance Score**: Average >90% across all projects
+- **Safety Incident Reduction**: 30% reduction YoY
+- **Escrow Compliance**: 100% projects maintaining 70% rule
+
+### System Performance
+- **Uptime**: 99.9% availability
+- **API Response Time**: p95 < 200ms
+- **PDF Generation**: < 10 seconds for complex reports
+- **User Satisfaction**: NPS > 50
+
+### Business Impact
+- **Time Saved**: 20+ hours/week per compliance officer
+- **Penalty Avoidance**: Zero penalties for filing delays
+- **Audit Readiness**: 100% documentation ready for audits
+
+---
+
+## Appendix A — AI/ML Model Specifications
+
+### Document Classification Model
+- **Input**: Document image or PDF
+- **Output**: Document type (Invoice, License, ID Proof, Form, etc.)
+- **Architecture**: Vision Transformer (ViT) + Classification Head
+- **Accuracy Target**: >95%
+- **Inference Time**: < 2 seconds
+
+### Compliance Risk Prediction Model
+- **Input**: Project data, historical compliance, current status
+- **Output**: Risk score (0-100) for each compliance module
+- **Architecture**: Gradient Boosting (XGBoost/LightGBM)
+- **Features**: 50+ features including trend data
+- **Retraining**: Monthly with new data
+
+### Anomaly Detection Model
+- **Input**: Attendance/wage transactions
+- **Output**: Anomaly score + explanation
+- **Architecture**: Isolation Forest + Rule Engine
+- **Use Cases**: Ghost workers, wage fraud, attendance manipulation
+
+---
+
+## Appendix B — Regulatory References
+
+### RERA
+- Real Estate (Regulation and Development) Act, 2016
+- MahaRERA Circulars: QPR-2023-001, ESCROW-2022-003
+
+### Labour Laws
+- Code on Wages, 2019
+- Industrial Relations Code, 2020
+- Code on Social Security, 2020
+- Occupational Safety, Health and Working Conditions Code, 2020
+- BOCW Act, 1996 (until fully subsumed)
+- CLRA Act, 1970
+
+### Tax & Financial
+- CGST Act, 2017
+- Income Tax Act, 1961 (TDS provisions)
+- Maharashtra Professional Tax Act
+
+### Environmental
+- Environment (Protection) Act, 1986
+- Construction and Demolition Waste Management Rules, 2016
+- Noise Pollution (Regulation and Control) Rules, 2000
+
+---
+
+## Appendix C — Glossary
+
+| Term | Definition |
+|---|---|
+| QPR | Quarterly Progress Report (RERA) |
+| RERA | Real Estate Regulatory Authority |
+| CLRA | Contract Labour (Regulation and Abolition) Act |
+| BOCW | Building and Other Construction Workers |
+| EHS | Environment, Health and Safety |
+| PF | Provident Fund |
+| ESI | Employee State Insurance |
+| PT | Professional Tax |
+| TDS | Tax Deducted at Source |
+| HSN | Harmonized System of Nomenclature (GST) |
+| RCM | Reverse Charge Mechanism (GST) |
+| RLS | Row Level Security (Database) |
+| MSW | Mock Service Worker |
+| PII | Personally Identifiable Information |
+| OCR | Optical Character Recognition |
+| AI | Artificial Intelligence |
+| ML | Machine Learning |
+| API | Application Programming Interface |
+| SDK | Software Development Kit |
+| CDN | Content Delivery Network |
+| DR | Disaster Recovery |
+| RPO | Recovery Point Objective |
+| RTO | Recovery Time Objective |
